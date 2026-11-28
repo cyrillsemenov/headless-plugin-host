@@ -154,3 +154,9 @@ fn integration_full_pipeline_on_mock_clap_plugin() {
     assert_eq!(fuzz_rep.runaway_samples, 0);
     assert!(fuzz_rep.state_mutations_tested > 0);
 }
+
+#[cfg(feature = "lv2")]
+#[test]
+fn lv2_feature_uses_lv2_format_identifier() {
+    assert_eq!(hph_lv2::FORMAT, PluginFormat::Lv2);
+}

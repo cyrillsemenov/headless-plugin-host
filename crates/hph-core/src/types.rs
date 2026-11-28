@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 pub enum PluginFormat {
     Clap,
     Vst3,
+    Lv2,
     AuV2,
 }
 

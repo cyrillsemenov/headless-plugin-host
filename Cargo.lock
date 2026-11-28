@@ -317,6 +317,7 @@ dependencies = [
  "hph-datasheet",
  "hph-dsp",
  "hph-gui",
+ "hph-lv2",
  "hph-manifest",
  "hph-mcp",
  "hph-mock-plugin",
@@ -375,6 +376,21 @@ dependencies = [
  "png",
  "serde",
  "thiserror",
+]
+
+[[package]]
+name = "hph-lv2"
+version = "0.1.0"
+dependencies = [
+ "hph-core",
+ "hph-lv2-sys",
+]
+
+[[package]]
+name = "hph-lv2-sys"
+version = "0.1.0"
+dependencies = [
+ "libc",
 ]
 
 [[package]]

@@ -8,10 +8,15 @@ license.workspace = true
 name = "hph"
 path = "src/main.rs"
 
+[features]
+default = []
+lv2 = ["dep:hph-lv2"]
+
 [dependencies]
 hph-core.workspace = true
 hph-clap.workspace = true
 hph-vst3.workspace = true
+hph-lv2 = { workspace = true, optional = true }
 hph-dsp.workspace = true
 hph-rt-check.workspace = true
 hph-gui.workspace = true

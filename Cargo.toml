@@ -6,6 +6,8 @@ members = [
     "crates/hph-clap",
     "crates/hph-vst3-sys",
     "crates/hph-vst3",
+    "crates/hph-lv2-sys",
+    "crates/hph-lv2",
     "crates/hph-au-sys",
     "crates/hph-au",
     "crates/hph-dsp",
@@ -31,6 +33,8 @@ hph-clap-sys = { path = "crates/hph-clap-sys" }
 hph-clap = { path = "crates/hph-clap" }
 hph-vst3-sys = { path = "crates/hph-vst3-sys" }
 hph-vst3 = { path = "crates/hph-vst3" }
+hph-lv2-sys = { path = "crates/hph-lv2-sys" }
+hph-lv2 = { path = "crates/hph-lv2" }
 hph-au-sys = { path = "crates/hph-au-sys" }
 hph-au = { path = "crates/hph-au" }
 hph-dsp = { path = "crates/hph-dsp" }

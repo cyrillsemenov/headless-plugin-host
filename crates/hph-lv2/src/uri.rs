@@ -1,0 +1,34 @@
+//! Stable LV2 URI constants used during discovery and port classification.
+
+pub const LV2_CORE_NS: &str = "http://lv2plug.in/ns/lv2core#";
+pub const DOAP_NS: &str = "http://usefulinc.com/ns/doap#";
+pub const FOAF_NS: &str = "http://xmlns.com/foaf/0.1/";
+pub const RDF_NS: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
+
+pub const LV2_PLUGIN: &str = "http://lv2plug.in/ns/lv2core#Plugin";
+pub const LV2_INPUT_PORT: &str = "http://lv2plug.in/ns/lv2core#InputPort";
+pub const LV2_OUTPUT_PORT: &str = "http://lv2plug.in/ns/lv2core#OutputPort";
+pub const LV2_AUDIO_PORT: &str = "http://lv2plug.in/ns/lv2core#AudioPort";
+pub const LV2_CONTROL_PORT: &str = "http://lv2plug.in/ns/lv2core#ControlPort";
+pub const LV2_CV_PORT: &str = "http://lv2plug.in/ns/lv2core#CVPort";
+pub const LV2_ATOM_PORT: &str = "http://lv2plug.in/ns/ext/atom#AtomPort";
+pub const LV2_MIDI_EVENT: &str = "http://lv2plug.in/ns/ext/midi#MidiEvent";
+pub const LV2_OPTIONAL_FEATURE: &str = "http://lv2plug.in/ns/lv2core#optionalFeature";
+pub const LV2_REQUIRED_FEATURE: &str = "http://lv2plug.in/ns/lv2core#requiredFeature";
+pub const DOAP_NAME: &str = "http://usefulinc.com/ns/doap#name";
+pub const FOAF_NAME: &str = "http://xmlns.com/foaf/0.1/name";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lv2_uri_constants_are_namespaced() {
+        assert!(LV2_PLUGIN.starts_with(LV2_CORE_NS));
+        assert!(LV2_AUDIO_PORT.starts_with(LV2_CORE_NS));
+        assert!(LV2_CONTROL_PORT.starts_with(LV2_CORE_NS));
+        assert!(LV2_ATOM_PORT.starts_with("http://lv2plug.in/ns/ext/atom#"));
+        assert!(DOAP_NAME.starts_with(DOAP_NS));
+        assert!(FOAF_NAME.starts_with(FOAF_NS));
+    }
+}
