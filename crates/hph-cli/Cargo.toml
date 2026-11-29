@@ -10,7 +10,7 @@ path = "src/main.rs"
 
 [features]
 default = []
-lv2 = ["dep:hph-lv2"]
+lv2 = ["dep:hph-lv2", "hph-lv2/system-lilv"]
 
 [dependencies]
 hph-core.workspace = true

@@ -16,7 +16,19 @@ pub const LV2_MIDI_EVENT: &str = "http://lv2plug.in/ns/ext/midi#MidiEvent";
 pub const LV2_OPTIONAL_FEATURE: &str = "http://lv2plug.in/ns/lv2core#optionalFeature";
 pub const LV2_REQUIRED_FEATURE: &str = "http://lv2plug.in/ns/lv2core#requiredFeature";
 pub const DOAP_NAME: &str = "http://usefulinc.com/ns/doap#name";
+pub const DOAP_DESCRIPTION: &str = "http://usefulinc.com/ns/doap#description";
+pub const DOAP_VERSION: &str = "http://usefulinc.com/ns/doap#Version";
+pub const LV2_MINOR_VERSION: &str = "http://lv2plug.in/ns/lv2core#minorVersion";
+pub const LV2_MICRO_VERSION: &str = "http://lv2plug.in/ns/lv2core#microVersion";
 pub const FOAF_NAME: &str = "http://xmlns.com/foaf/0.1/name";
+pub const LILV_OPTION_DYN_MANIFEST: &str = "http://drobilla.net/ns/lilv#dyn-manifest";
+
+/// LV2 features hph currently passes to plugin instantiation.
+///
+/// Phase 2 only performs discovery, so this is intentionally empty. Required
+/// features not listed here are reported as unsupported rather than silently
+/// treated as available.
+pub const SUPPORTED_FEATURES: &[&str] = &[];
 
 #[cfg(test)]
 mod tests {
@@ -27,6 +39,8 @@ mod tests {
         assert!(LV2_PLUGIN.starts_with(LV2_CORE_NS));
         assert!(LV2_AUDIO_PORT.starts_with(LV2_CORE_NS));
         assert!(LV2_CONTROL_PORT.starts_with(LV2_CORE_NS));
+        assert!(LV2_MINOR_VERSION.starts_with(LV2_CORE_NS));
+        assert!(LV2_MICRO_VERSION.starts_with(LV2_CORE_NS));
         assert!(LV2_ATOM_PORT.starts_with("http://lv2plug.in/ns/ext/atom#"));
         assert!(DOAP_NAME.starts_with(DOAP_NS));
         assert!(FOAF_NAME.starts_with(FOAF_NS));

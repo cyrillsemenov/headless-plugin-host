@@ -5,6 +5,8 @@ use hph_au::AuBundle;
 use hph_clap::ClapBundle;
 use hph_core::*;
 use hph_dsp::*;
+#[cfg(feature = "lv2")]
+use hph_lv2::Lv2Bundle;
 use hph_vst3::Vst3Bundle;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
@@ -26,6 +28,8 @@ pub fn load_plugin_bundle(path: &Path) -> HostResult<Arc<dyn PluginBundle>> {
     let loaders: &[FormatLoader] = &[
         ClapBundle::LOADER,
         Vst3Bundle::LOADER,
+        #[cfg(feature = "lv2")]
+        Lv2Bundle::LOADER,
         #[cfg(target_os = "macos")]
         AuBundle::LOADER,
     ];
@@ -51,7 +55,7 @@ pub struct Cli {
 pub enum Commands {
     /// Inspect plugin descriptors, audio/note ports, parameters, and extensions
     Inspect {
-        /// Path to `.clap` bundle or binary
+        /// Path to plugin bundle or binary (LV2 bundle dir or manifest.ttl with `--features lv2`)
         plugin: PathBuf,
         /// Optional plugin ID if the bundle contains multiple plugins
         #[arg(long)]

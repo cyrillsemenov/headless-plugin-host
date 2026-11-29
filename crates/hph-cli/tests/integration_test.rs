@@ -159,4 +159,62 @@ fn integration_full_pipeline_on_mock_clap_plugin() {
 #[test]
 fn lv2_feature_uses_lv2_format_identifier() {
     assert_eq!(hph_lv2::FORMAT, PluginFormat::Lv2);
+    assert_eq!(hph_lv2::Lv2Bundle::LOADER.format, PluginFormat::Lv2);
+    assert!(hph_lv2::Lv2Bundle::LOADER
+        .matches_path(std::path::Path::new("/plugins/Test.lv2/manifest.ttl")));
+}
+
+#[cfg(all(
+    feature = "lv2",
+    any(target_os = "linux", target_os = "macos", target_os = "windows")
+))]
+#[test]
+fn hph_inspect_discovers_lv2_bundle_by_uri() {
+    let fixture =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../hph-lv2/tests/fixtures/phase2.lv2");
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_hph"))
+        .arg("--json")
+        .arg("inspect")
+        .arg(&fixture)
+        .arg("--id")
+        .arg("http://hph.example.org/lv2/phase2#gain")
+        .output()
+        .expect("Failed to run hph inspect");
+
+    assert!(
+        output.status.success(),
+        "hph inspect failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("http://hph.example.org/lv2/phase2#gain"),
+        "Missing LV2 URI in output: {stdout}"
+    );
+    assert!(
+        stdout.contains("Phase 2 Test Gain"),
+        "Missing LV2 name in output: {stdout}"
+    );
+}
+
+#[cfg(all(
+    feature = "lv2",
+    not(any(target_os = "linux", target_os = "macos", target_os = "windows"))
+))]
+#[test]
+fn hph_inspect_reports_lv2_as_unsupported_without_system_lilv() {
+    let fixture =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../hph-lv2/tests/fixtures/phase2.lv2");
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_hph"))
+        .arg("inspect")
+        .arg(&fixture)
+        .output()
+        .expect("Failed to run hph inspect");
+
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("LV2 discovery requires lilv"),
+        "Expected explicit unsupported error, got: {stderr}"
+    );
 }

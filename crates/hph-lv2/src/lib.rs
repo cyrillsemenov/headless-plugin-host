@@ -1,11 +1,14 @@
 //! LV2 backend for `hph`.
 //!
-//! Phase 1 only establishes the crate layout, format identity, and stable URI
-//! constants. Discovery and instance implementation are added in later phases.
+//! Phase 2 implements discovery and descriptor/port reporting via `lilv`.
+//! Audio processing and state remain explicitly unsupported until later phases.
 
 pub mod bundle;
+pub(crate) mod discovery;
 pub mod instance;
 pub mod uri;
+
+pub use bundle::Lv2Bundle;
 
 use hph_core::PluginFormat;
 use hph_lv2_sys as _;

@@ -1,11 +1,13 @@
 //! Raw FFI declarations for the subset of `lilv` used by `hph`.
 //!
-//! This crate intentionally declares only the functions needed for LV2
-//! discovery, description, and eventual instantiation. Linking to the native
-//! `lilv-0` library is deliberately not configured yet: the default `hph`
-//! build must continue to work on systems where LV2 development libraries are
-//! not installed. The linking step will be added when the first LV2 backend
-//! code actually calls these functions.
+//! With the `system-lilv` feature, the build script locates a native `lilv`
+//! installation for the current platform and emits the required link flags.
+//! Without that feature, no native library is linked, so default workspace
+//! builds remain unchanged on every platform.
+//!
+//! Only exported C functions are declared. Helpers that are `static inline` in
+//! `lilv.h` (for example `lilv_instance_run`) are deliberately not declared as
+//! symbols; they will be reimplemented locally when audio processing is added.
 
 use libc::{c_char, c_void};
 
@@ -67,31 +69,37 @@ extern "C" {
 
     pub fn lilv_world_new() -> *mut LilvWorld;
     pub fn lilv_world_free(world: *mut LilvWorld);
-    pub fn lilv_world_load_all(world: *mut LilvWorld);
+    pub fn lilv_world_set_option(world: *mut LilvWorld, uri: *const c_char, value: *const LilvNode);
     pub fn lilv_world_load_bundle(world: *mut LilvWorld, bundle_uri: *const LilvNode);
     pub fn lilv_world_load_specifications(world: *mut LilvWorld);
     pub fn lilv_world_load_plugin_classes(world: *mut LilvWorld);
     pub fn lilv_world_get_all_plugins(world: *const LilvWorld) -> *const LilvPlugins;
 
-    pub fn lilv_plugins_size(plugins: *const LilvPlugins) -> u32;
-    pub fn lilv_plugins_begin(plugins: *const LilvPlugins) -> *mut LilvIter;
-    pub fn lilv_plugins_get(plugins: *const LilvPlugins, iter: *mut LilvIter) -> *const LilvPlugin;
-    pub fn lilv_plugins_next(plugins: *const LilvPlugins, iter: *mut LilvIter) -> *mut LilvIter;
-    pub fn lilv_plugins_is_end(plugins: *const LilvPlugins, iter: *mut LilvIter) -> bool;
-    pub fn lilv_plugins_get_by_uri(
-        plugins: *const LilvPlugins,
-        uri: *const LilvNode,
+    pub fn lilv_plugins_size(collection: *const LilvPlugins) -> u32;
+    pub fn lilv_plugins_begin(collection: *const LilvPlugins) -> *mut LilvIter;
+    pub fn lilv_plugins_get(
+        collection: *const LilvPlugins,
+        iter: *mut LilvIter,
     ) -> *const LilvPlugin;
+    pub fn lilv_plugins_next(collection: *const LilvPlugins, iter: *mut LilvIter) -> *mut LilvIter;
+    pub fn lilv_plugins_is_end(collection: *const LilvPlugins, iter: *const LilvIter) -> bool;
 
-    pub fn lilv_nodes_begin(nodes: *const LilvNodes) -> *mut LilvIter;
-    pub fn lilv_nodes_get(nodes: *const LilvNodes, iter: *mut LilvIter) -> *const LilvNode;
-    pub fn lilv_nodes_next(nodes: *const LilvNodes, iter: *mut LilvIter) -> *mut LilvIter;
-    pub fn lilv_nodes_is_end(nodes: *const LilvNodes, iter: *mut LilvIter) -> bool;
-    pub fn lilv_nodes_free(nodes: *mut LilvNodes);
+    pub fn lilv_nodes_begin(collection: *const LilvNodes) -> *mut LilvIter;
+    pub fn lilv_nodes_get(collection: *const LilvNodes, iter: *mut LilvIter) -> *const LilvNode;
+    pub fn lilv_nodes_get_first(collection: *const LilvNodes) -> *mut LilvNode;
+    pub fn lilv_nodes_next(collection: *const LilvNodes, iter: *mut LilvIter) -> *mut LilvIter;
+    pub fn lilv_nodes_is_end(collection: *const LilvNodes, iter: *const LilvIter) -> bool;
+    pub fn lilv_nodes_free(collection: *mut LilvNodes);
 
+    pub fn lilv_plugin_verify(plugin: *const LilvPlugin) -> bool;
     pub fn lilv_plugin_get_uri(plugin: *const LilvPlugin) -> *const LilvNode;
+    pub fn lilv_plugin_get_bundle_uri(plugin: *const LilvPlugin) -> *const LilvNode;
     pub fn lilv_plugin_get_name(plugin: *const LilvPlugin) -> *mut LilvNode;
     pub fn lilv_plugin_get_author_name(plugin: *const LilvPlugin) -> *mut LilvNode;
+    pub fn lilv_plugin_get_value(
+        plugin: *const LilvPlugin,
+        predicate: *const LilvNode,
+    ) -> *mut LilvNodes;
     pub fn lilv_plugin_get_required_features(plugin: *const LilvPlugin) -> *mut LilvNodes;
     pub fn lilv_plugin_get_optional_features(plugin: *const LilvPlugin) -> *mut LilvNodes;
     pub fn lilv_plugin_get_num_ports(plugin: *const LilvPlugin) -> u32;
@@ -101,15 +109,23 @@ extern "C" {
     pub fn lilv_plugin_instantiate(
         plugin: *const LilvPlugin,
         sample_rate: f64,
-        features: *const *mut c_void,
+        features: *const *const c_void,
     ) -> *mut LilvInstance;
 
-    pub fn lilv_port_get_symbol(port: *const LilvPort) -> *const LilvNode;
-    pub fn lilv_port_get_name(port: *const LilvPort) -> *mut LilvNode;
+    pub fn lilv_port_get_symbol(
+        plugin: *const LilvPlugin,
+        port: *const LilvPort,
+    ) -> *const LilvNode;
+    pub fn lilv_port_get_name(plugin: *const LilvPlugin, port: *const LilvPort) -> *mut LilvNode;
     pub fn lilv_port_is_a(
         plugin: *const LilvPlugin,
         port: *const LilvPort,
         port_class: *const LilvNode,
+    ) -> bool;
+    pub fn lilv_port_supports_event(
+        plugin: *const LilvPlugin,
+        port: *const LilvPort,
+        event_type: *const LilvNode,
     ) -> bool;
     pub fn lilv_port_get_range(
         plugin: *const LilvPlugin,
@@ -119,13 +135,5 @@ extern "C" {
         max: *mut *mut LilvNode,
     );
 
-    pub fn lilv_instance_activate(instance: *mut LilvInstance);
-    pub fn lilv_instance_deactivate(instance: *mut LilvInstance);
-    pub fn lilv_instance_connect_port(
-        instance: *mut LilvInstance,
-        port_index: u32,
-        data: *mut c_void,
-    );
-    pub fn lilv_instance_run(instance: *mut LilvInstance, sample_count: u32);
     pub fn lilv_instance_free(instance: *mut LilvInstance);
 }

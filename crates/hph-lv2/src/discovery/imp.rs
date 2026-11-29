@@ -1,0 +1,299 @@
+//! Real `lilv` implementation of LV2 discovery.
+
+use super::{DiscoveredBundle, DiscoveredPlugin, DiscoveredPort, LilvDiscovery};
+use crate::uri;
+use hph_core::{HostError, HostResult};
+use hph_lv2_sys::*;
+use std::ffi::{CStr, CString};
+use std::path::Path;
+
+pub(crate) struct LilvSystemDiscovery;
+
+impl LilvDiscovery for LilvSystemDiscovery {
+    fn load_bundle(&self, bundle_dir: &Path) -> HostResult<DiscoveredBundle> {
+        unsafe { load_bundle_impl(bundle_dir) }
+    }
+}
+
+struct World(*mut LilvWorld);
+
+impl World {
+    fn new() -> HostResult<Self> {
+        let ptr = unsafe { lilv_world_new() };
+        if ptr.is_null() {
+            Err(HostError::InitError(
+                "lilv_world_new() returned NULL".into(),
+            ))
+        } else {
+            Ok(Self(ptr))
+        }
+    }
+}
+
+impl Drop for World {
+    fn drop(&mut self) {
+        unsafe {
+            lilv_world_free(self.0);
+        }
+    }
+}
+
+struct OwnedNode(*mut LilvNode);
+
+impl OwnedNode {
+    fn from_raw(ptr: *mut LilvNode) -> Self {
+        Self(ptr)
+    }
+
+    fn require(ptr: *mut LilvNode, what: &str) -> HostResult<Self> {
+        if ptr.is_null() {
+            Err(HostError::InitError(format!(
+                "lilv failed to create {what}"
+            )))
+        } else {
+            Ok(Self(ptr))
+        }
+    }
+
+    fn as_ptr(&self) -> *const LilvNode {
+        self.0
+    }
+}
+
+impl Drop for OwnedNode {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe {
+                lilv_node_free(self.0);
+            }
+        }
+    }
+}
+
+struct OwnedNodes(*mut LilvNodes);
+
+impl OwnedNodes {
+    fn from_raw(ptr: *mut LilvNodes) -> Self {
+        Self(ptr)
+    }
+}
+
+impl Drop for OwnedNodes {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe {
+                lilv_nodes_free(self.0);
+            }
+        }
+    }
+}
+
+fn cstring(value: &str) -> HostResult<CString> {
+    CString::new(value)
+        .map_err(|e| HostError::InitError(format!("Invalid C string '{value}': {e}")))
+}
+
+unsafe fn node_string(node: *const LilvNode) -> String {
+    if node.is_null() {
+        String::new()
+    } else {
+        let ptr = lilv_node_as_string(node);
+        if ptr.is_null() {
+            String::new()
+        } else {
+            CStr::from_ptr(ptr).to_string_lossy().into_owned()
+        }
+    }
+}
+
+fn uri_node(world: &World, value: &str) -> HostResult<OwnedNode> {
+    let value = cstring(value)?;
+    OwnedNode::require(unsafe { lilv_new_uri(world.0, value.as_ptr()) }, "URI node")
+}
+
+fn collection_strings(nodes: &OwnedNodes) -> Vec<String> {
+    if nodes.0.is_null() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    unsafe {
+        let mut iter = lilv_nodes_begin(nodes.0);
+        while !lilv_nodes_is_end(nodes.0, iter) {
+            let node = lilv_nodes_get(nodes.0, iter);
+            if !node.is_null() {
+                out.push(node_string(node));
+            }
+            iter = lilv_nodes_next(nodes.0, iter);
+        }
+    }
+    out
+}
+
+fn first_value_string(plugin: *const LilvPlugin, predicate: &OwnedNode) -> Option<String> {
+    let values = OwnedNodes::from_raw(unsafe { lilv_plugin_get_value(plugin, predicate.as_ptr()) });
+    if values.0.is_null() {
+        return None;
+    }
+    unsafe {
+        let iter = lilv_nodes_begin(values.0);
+        if lilv_nodes_is_end(values.0, iter) {
+            return None;
+        }
+        let node = lilv_nodes_get(values.0, iter);
+        if node.is_null() {
+            None
+        } else {
+            Some(node_string(node))
+        }
+    }
+}
+
+fn range_value(node: OwnedNode) -> Option<f64> {
+    if node.0.is_null() {
+        None
+    } else {
+        unsafe { node_string(node.as_ptr()) }.parse::<f64>().ok()
+    }
+}
+
+fn plugin_version(world: &World, plugin: *const LilvPlugin) -> String {
+    let minor = uri_node(world, uri::LV2_MINOR_VERSION)
+        .ok()
+        .and_then(|predicate| first_value_string(plugin, &predicate))
+        .and_then(|value| value.parse::<u64>().ok());
+    let micro = uri_node(world, uri::LV2_MICRO_VERSION)
+        .ok()
+        .and_then(|predicate| first_value_string(plugin, &predicate))
+        .and_then(|value| value.parse::<u64>().ok());
+
+    match (minor, micro) {
+        (Some(minor), Some(micro)) => format!("{minor}.{micro}"),
+        (Some(minor), None) => format!("{minor}.0"),
+        (None, Some(micro)) => format!("0.{micro}"),
+        (None, None) => uri_node(world, uri::DOAP_VERSION)
+            .ok()
+            .and_then(|predicate| first_value_string(plugin, &predicate))
+            .unwrap_or_default(),
+    }
+}
+
+unsafe fn load_bundle_impl(bundle_dir: &Path) -> HostResult<DiscoveredBundle> {
+    let world = World::new()?;
+
+    let dyn_manifest = cstring(uri::LILV_OPTION_DYN_MANIFEST)?;
+    lilv_world_set_option(world.0, dyn_manifest.as_ptr(), std::ptr::null());
+
+    let trimmed = bundle_dir.to_string_lossy();
+    let trimmed = trimmed.trim_end_matches(['/', '\\']);
+    let path_with_slash = format!("{trimmed}{}", std::path::MAIN_SEPARATOR);
+    let path_cstr = cstring(&path_with_slash)?;
+    let bundle_uri_node = OwnedNode::require(
+        lilv_new_file_uri(world.0, std::ptr::null(), path_cstr.as_ptr()),
+        "bundle file URI",
+    )?;
+    let bundle_uri = node_string(bundle_uri_node.as_ptr());
+
+    lilv_world_load_bundle(world.0, bundle_uri_node.as_ptr());
+    lilv_world_load_specifications(world.0);
+    lilv_world_load_plugin_classes(world.0);
+
+    let plugins = lilv_world_get_all_plugins(world.0);
+    let mut out = Vec::new();
+    let mut iter = lilv_plugins_begin(plugins);
+    while !lilv_plugins_is_end(plugins, iter) {
+        let plugin = lilv_plugins_get(plugins, iter);
+        iter = lilv_plugins_next(plugins, iter);
+        if plugin.is_null() || !lilv_plugin_verify(plugin) {
+            continue;
+        }
+
+        let plugin_bundle = node_string(lilv_plugin_get_bundle_uri(plugin));
+        if !same_bundle_uri(&plugin_bundle, &bundle_uri) {
+            continue;
+        }
+
+        out.push(describe_plugin(&world, plugin)?);
+    }
+
+    Ok(DiscoveredBundle {
+        uri: bundle_uri,
+        plugins: out,
+    })
+}
+
+fn trim_bundle_uri(uri: &str) -> &str {
+    uri.trim_end_matches('/').trim_end_matches('\\')
+}
+
+fn same_bundle_uri(a: &str, b: &str) -> bool {
+    trim_bundle_uri(a) == trim_bundle_uri(b)
+}
+
+unsafe fn describe_plugin(
+    world: &World,
+    plugin: *const LilvPlugin,
+) -> HostResult<DiscoveredPlugin> {
+    let name_node = OwnedNode::from_raw(lilv_plugin_get_name(plugin));
+    let vendor_node = OwnedNode::from_raw(lilv_plugin_get_author_name(plugin));
+    let description_pred = uri_node(world, uri::DOAP_DESCRIPTION)?;
+
+    let required = OwnedNodes::from_raw(lilv_plugin_get_required_features(plugin));
+    let optional = OwnedNodes::from_raw(lilv_plugin_get_optional_features(plugin));
+
+    let num_ports = lilv_plugin_get_num_ports(plugin);
+    let mut ports = Vec::with_capacity(num_ports as usize);
+    for index in 0..num_ports {
+        let port = lilv_plugin_get_port_by_index(plugin, index);
+        if !port.is_null() {
+            ports.push(describe_port(world, plugin, port, index)?);
+        }
+    }
+
+    Ok(DiscoveredPlugin {
+        uri: node_string(lilv_plugin_get_uri(plugin)),
+        name: node_string(name_node.as_ptr()),
+        vendor: node_string(vendor_node.as_ptr()),
+        version: plugin_version(world, plugin),
+        description: first_value_string(plugin, &description_pred).unwrap_or_default(),
+        required_features: collection_strings(&required),
+        optional_features: collection_strings(&optional),
+        has_latency_port: lilv_plugin_has_latency(plugin),
+        ports,
+    })
+}
+
+unsafe fn describe_port(
+    world: &World,
+    plugin: *const LilvPlugin,
+    port: *const LilvPort,
+    index: u32,
+) -> HostResult<DiscoveredPort> {
+    let input = uri_node(world, uri::LV2_INPUT_PORT)?;
+    let audio = uri_node(world, uri::LV2_AUDIO_PORT)?;
+    let control = uri_node(world, uri::LV2_CONTROL_PORT)?;
+    let cv = uri_node(world, uri::LV2_CV_PORT)?;
+    let atom = uri_node(world, uri::LV2_ATOM_PORT)?;
+    let midi = uri_node(world, uri::LV2_MIDI_EVENT)?;
+
+    let name_node = OwnedNode::from_raw(lilv_port_get_name(plugin, port));
+
+    let mut def_ptr = std::ptr::null_mut();
+    let mut min_ptr = std::ptr::null_mut();
+    let mut max_ptr = std::ptr::null_mut();
+    lilv_port_get_range(plugin, port, &mut def_ptr, &mut min_ptr, &mut max_ptr);
+
+    Ok(DiscoveredPort {
+        index,
+        symbol: node_string(lilv_port_get_symbol(plugin, port)),
+        name: node_string(name_node.as_ptr()),
+        is_input: lilv_port_is_a(plugin, port, input.as_ptr()),
+        is_audio: lilv_port_is_a(plugin, port, audio.as_ptr()),
+        is_control: lilv_port_is_a(plugin, port, control.as_ptr()),
+        is_cv: lilv_port_is_a(plugin, port, cv.as_ptr()),
+        is_atom: lilv_port_is_a(plugin, port, atom.as_ptr()),
+        supports_midi: lilv_port_supports_event(plugin, port, midi.as_ptr()),
+        default: range_value(OwnedNode::from_raw(def_ptr)),
+        min: range_value(OwnedNode::from_raw(min_ptr)),
+        max: range_value(OwnedNode::from_raw(max_ptr)),
+    })
+}

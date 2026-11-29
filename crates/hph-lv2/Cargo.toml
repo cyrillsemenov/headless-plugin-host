@@ -4,6 +4,10 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+default = []
+system-lilv = ["hph-lv2-sys/system-lilv"]
+
 [dependencies]
 hph-core.workspace = true
 hph-lv2-sys.workspace = true
