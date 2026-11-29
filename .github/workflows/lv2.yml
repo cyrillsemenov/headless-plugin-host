@@ -1,0 +1,73 @@
+name: LV2 (macOS, Windows & Linux)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  lv2-discovery:
+    name: LV2 discovery (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest, ubuntu-latest]
+
+    steps:
+      - name: Checkout repository & submodules
+        uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo registry & target
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install lilv (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $root = if ($env:VCPKG_ROOT) { $env:VCPKG_ROOT } else { 'C:\vcpkg' }
+          if (-not (Test-Path "$root\vcpkg.exe")) {
+            & "$root\bootstrap-vcpkg.bat"
+          }
+          & "$root\vcpkg.exe" install lilv:x64-windows
+          "VCPKG_ROOT=$root" >> $env:GITHUB_ENV
+          "$root\installed\x64-windows\bin" >> $env:GITHUB_PATH
+
+      - name: Install lilv (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          brew install lilv pkg-config
+          echo "PKG_CONFIG_PATH=$(brew --prefix)/lib/pkgconfig:${PKG_CONFIG_PATH:-}" >> "$GITHUB_ENV"
+
+      - name: Install lilv (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y liblilv-dev pkg-config
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Clippy with LV2 enabled
+        run: cargo clippy --workspace --all-targets --features hph-cli/lv2 -- -D warnings
+
+      - name: Test LV2 discovery
+        run: cargo test --workspace --features hph-cli/lv2
+
+      - name: CLI LV2 inspect smoke test
+        shell: bash
+        run: |
+          cargo run -p hph-cli --features lv2 -- \
+            --json inspect \
+            crates/hph-lv2/tests/fixtures/phase2.lv2 \
+            --id 'http://hph.example.org/lv2/phase2#gain'
