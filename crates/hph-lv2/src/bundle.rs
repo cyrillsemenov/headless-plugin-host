@@ -158,7 +158,7 @@ fn descriptor_from_plugin(plugin: &DiscoveredPlugin) -> PluginDescriptorInfo {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::discovery::{DiscoveredPort, LilvDiscovery};
+    use crate::discovery::{DiscoveredPort, InstantiatedPlugin, LilvDiscovery};
     use std::collections::HashMap;
 
     struct FakeDiscovery {
@@ -171,6 +171,17 @@ mod tests {
                 uri: "file:///fake/bundle.lv2/".into(),
                 plugins: self.plugins.clone(),
             })
+        }
+
+        fn instantiate(
+            &self,
+            _bundle_dir: &Path,
+            _plugin_uri: &str,
+            _sample_rate: f64,
+        ) -> HostResult<InstantiatedPlugin> {
+            Err(HostError::Unsupported(
+                "fake discovery does not instantiate plugins".into(),
+            ))
         }
     }
 

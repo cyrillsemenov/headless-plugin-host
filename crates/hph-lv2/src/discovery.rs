@@ -18,6 +18,12 @@ use crate::uri;
 )))]
 use hph_core::HostError;
 use hph_core::HostResult;
+#[cfg(all(
+    feature = "system-lilv",
+    any(target_os = "linux", target_os = "macos", target_os = "windows")
+))]
+use hph_lv2_sys::lilv_instance_free;
+use hph_lv2_sys::LilvInstance;
 use std::path::Path;
 
 #[derive(Debug, Clone)]
@@ -77,8 +83,69 @@ pub(crate) struct DiscoveredBundle {
     pub plugins: Vec<DiscoveredPlugin>,
 }
 
+#[cfg(all(
+    feature = "system-lilv",
+    any(target_os = "linux", target_os = "macos", target_os = "windows")
+))]
+pub(crate) type LilvWorldHandle = imp::World;
+#[cfg(not(all(
+    feature = "system-lilv",
+    any(target_os = "linux", target_os = "macos", target_os = "windows")
+)))]
+#[allow(dead_code)]
+pub(crate) struct LilvWorldHandle;
+
+/// A live Lilv instance together with the world that owns its plugin library.
+#[allow(dead_code)]
+pub(crate) struct InstantiatedPlugin {
+    pub(crate) instance: *mut LilvInstance,
+    _world: LilvWorldHandle,
+}
+
+impl std::fmt::Debug for InstantiatedPlugin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("InstantiatedPlugin")
+            .field("instance", &self.instance)
+            .finish_non_exhaustive()
+    }
+}
+
+#[allow(dead_code)]
+impl InstantiatedPlugin {
+    pub(crate) fn new(instance: *mut LilvInstance, world: LilvWorldHandle) -> Self {
+        Self {
+            instance,
+            _world: world,
+        }
+    }
+}
+
+impl Drop for InstantiatedPlugin {
+    fn drop(&mut self) {
+        #[cfg(all(
+            feature = "system-lilv",
+            any(target_os = "linux", target_os = "macos", target_os = "windows")
+        ))]
+        if !self.instance.is_null() {
+            unsafe {
+                lilv_instance_free(self.instance);
+            }
+        }
+    }
+}
+
 pub(crate) trait LilvDiscovery {
     fn load_bundle(&self, bundle_dir: &Path) -> HostResult<DiscoveredBundle>;
+
+    /// Create a live plugin instance. The returned handle keeps the Lilv world
+    /// alive because the instance relies on the plugin library loaded by it.
+    #[allow(dead_code)]
+    fn instantiate(
+        &self,
+        bundle_dir: &Path,
+        plugin_uri: &str,
+        sample_rate: f64,
+    ) -> HostResult<InstantiatedPlugin>;
 }
 
 #[cfg(all(
@@ -111,6 +178,17 @@ impl LilvDiscovery for UnsupportedDiscovery {
     fn load_bundle(&self, _bundle_dir: &Path) -> HostResult<DiscoveredBundle> {
         Err(HostError::Unsupported(
             "LV2 discovery requires lilv; build with `--features hph-cli/lv2` and install lilv via vcpkg (Windows) or your system package manager (Linux/macOS)".into(),
+        ))
+    }
+
+    fn instantiate(
+        &self,
+        _bundle_dir: &Path,
+        _plugin_uri: &str,
+        _sample_rate: f64,
+    ) -> HostResult<InstantiatedPlugin> {
+        Err(HostError::Unsupported(
+            "LV2 instantiation requires lilv; build with `--features hph-cli/lv2` and install lilv via vcpkg (Windows) or your system package manager (Linux/macOS)".into(),
         ))
     }
 }
@@ -164,6 +242,146 @@ mod tests {
                 .load_bundle(Path::new("/does/not/matter"))
                 .unwrap_err();
             assert!(matches!(err, HostError::Unsupported(_)));
+
+            let err = system_discovery()
+                .instantiate(
+                    Path::new("/does/not/matter"),
+                    "http://example.org/plugin",
+                    48_000.0,
+                )
+                .unwrap_err();
+            assert!(matches!(err, HostError::Unsupported(_)));
+        }
+    }
+
+    #[cfg(all(
+        feature = "system-lilv",
+        any(target_os = "linux", target_os = "macos", target_os = "windows")
+    ))]
+    mod live_instance {
+        use super::*;
+        use std::fs;
+        use std::path::{Path, PathBuf};
+        use std::process::Command;
+        use std::sync::atomic::{AtomicU32, Ordering};
+
+        const PLUGIN_URI: &str = "http://hph.example.org/lv2/step1#instance";
+
+        static BUNDLE_COUNTER: AtomicU32 = AtomicU32::new(0);
+
+        fn library_name() -> &'static str {
+            match std::env::consts::OS {
+                "windows" => "hph_lv2_test_plugin.dll",
+                "macos" => "libhph_lv2_test_plugin.dylib",
+                _ => "libhph_lv2_test_plugin.so",
+            }
+        }
+
+        fn workspace_root() -> PathBuf {
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../..")
+                .canonicalize()
+                .unwrap_or_else(|_| Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
+        }
+
+        fn built_library() -> Result<PathBuf, Box<dyn std::error::Error>> {
+            let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
+            let output = Command::new(cargo)
+                .current_dir(workspace_root())
+                .args(["build", "-p", "hph-lv2-test-plugin"])
+                .output()?;
+            if !output.status.success() {
+                return Err(format!(
+                    "failed to build hph-lv2-test-plugin: {}",
+                    String::from_utf8_lossy(&output.stderr)
+                )
+                .into());
+            }
+
+            // Check alongside the current test executable first, which handles
+            // target/<triple>/debug layouts, then fall back to the workspace
+            // target directory.
+            if let Ok(exe) = std::env::current_exe() {
+                if let Some(profile_dir) = exe.parent().and_then(Path::parent) {
+                    let candidate = profile_dir.join(library_name());
+                    if candidate.exists() {
+                        return Ok(candidate);
+                    }
+                }
+            }
+
+            let target_dir = std::env::var_os("CARGO_TARGET_DIR")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| workspace_root().join("target"));
+            let library = target_dir.join("debug").join(library_name());
+            if !library.exists() {
+                return Err(format!(
+                    "hph-lv2-test-plugin output was not found at {}",
+                    library.display()
+                )
+                .into());
+            }
+            Ok(library)
+        }
+
+        fn temp_bundle() -> Result<PathBuf, Box<dyn std::error::Error>> {
+            let id = BUNDLE_COUNTER.fetch_add(1, Ordering::Relaxed);
+            let dir =
+                std::env::temp_dir().join(format!("hph-lv2-step1-{}-{id}", std::process::id()));
+            if dir.exists() {
+                fs::remove_dir_all(&dir)?;
+            }
+            fs::create_dir_all(&dir)?;
+
+            let binary = library_name();
+            let binary_path = dir.join(binary);
+            fs::copy(built_library()?, &binary_path)?;
+            let binary_uri = format!(
+                "file:///{}",
+                binary_path.to_string_lossy().replace('\\', "/")
+            );
+            fs::write(
+                dir.join("manifest.ttl"),
+                format!(
+                    "@prefix lv2: <http://lv2plug.in/ns/lv2core#> .\n\
+                     @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n\
+                     \n\
+                     <{PLUGIN_URI}>\n\
+                     \x20   a lv2:Plugin ;\n\
+                     \x20   rdfs:seeAlso <live.ttl> .\n"
+                ),
+            )?;
+            fs::write(
+                dir.join("live.ttl"),
+                format!(
+                    "@prefix lv2: <http://lv2plug.in/ns/lv2core#> .\n\
+                     @prefix doap: <http://usefulinc.com/ns/doap#> .\n\
+                     \n\
+                     <{PLUGIN_URI}>\n\
+                     \x20   a lv2:Plugin ;\n\
+                     \x20   doap:name \"Phase 3 Live Instance Test\" ;\n\
+                     \x20   lv2:minorVersion 1 ;\n\
+                     \x20   lv2:microVersion 0 ;\n\
+                     \x20   lv2:port [\n\
+                     \x20       a lv2:InputPort , lv2:AudioPort ;\n\
+                     \x20       lv2:index 0 ;\n\
+                     \x20       lv2:symbol \"in\" ;\n\
+                     \x20       lv2:name \"Input\"\n\
+                     \x20   ] ;\n\
+                     \x20   lv2:binary <{binary_uri}> .\n"
+                ),
+            )?;
+            Ok(dir)
+        }
+
+        #[test]
+        fn real_lilv_creates_and_frees_live_instance() -> Result<(), Box<dyn std::error::Error>> {
+            let dir = temp_bundle()?;
+            let instantiated = system_discovery().instantiate(&dir, PLUGIN_URI, 48_000.0)?;
+            assert!(!instantiated.instance.is_null());
+            drop(instantiated);
+            fs::remove_dir_all(&dir)?;
+            Ok(())
         }
     }
 }

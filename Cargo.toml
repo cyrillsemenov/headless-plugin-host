@@ -8,6 +8,7 @@ members = [
     "crates/hph-vst3",
     "crates/hph-lv2-sys",
     "crates/hph-lv2",
+    "crates/hph-lv2-test-plugin",
     "crates/hph-au-sys",
     "crates/hph-au",
     "crates/hph-dsp",

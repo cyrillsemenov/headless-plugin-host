@@ -1,10 +1,12 @@
 //! Real `lilv` implementation of LV2 discovery.
 
-use super::{DiscoveredBundle, DiscoveredPlugin, DiscoveredPort, LilvDiscovery};
+use super::{
+    DiscoveredBundle, DiscoveredPlugin, DiscoveredPort, InstantiatedPlugin, LilvDiscovery,
+};
 use crate::uri;
 use hph_core::{HostError, HostResult};
 use hph_lv2_sys::*;
-use std::ffi::{CStr, CString};
+use std::ffi::{c_void, CStr, CString};
 use std::path::Path;
 
 pub(crate) struct LilvSystemDiscovery;
@@ -13,9 +15,18 @@ impl LilvDiscovery for LilvSystemDiscovery {
     fn load_bundle(&self, bundle_dir: &Path) -> HostResult<DiscoveredBundle> {
         unsafe { load_bundle_impl(bundle_dir) }
     }
+
+    fn instantiate(
+        &self,
+        bundle_dir: &Path,
+        plugin_uri: &str,
+        sample_rate: f64,
+    ) -> HostResult<InstantiatedPlugin> {
+        unsafe { instantiate_impl(bundle_dir, plugin_uri, sample_rate) }
+    }
 }
 
-struct World(*mut LilvWorld);
+pub(crate) struct World(*mut LilvWorld);
 
 impl World {
     fn new() -> HostResult<Self> {
@@ -177,7 +188,7 @@ fn plugin_version(world: &World, plugin: *const LilvPlugin) -> String {
     }
 }
 
-unsafe fn load_bundle_impl(bundle_dir: &Path) -> HostResult<DiscoveredBundle> {
+unsafe fn open_bundle(bundle_dir: &Path) -> HostResult<(World, OwnedNode, String)> {
     let world = World::new()?;
 
     let dyn_manifest = cstring(uri::LILV_OPTION_DYN_MANIFEST)?;
@@ -196,6 +207,12 @@ unsafe fn load_bundle_impl(bundle_dir: &Path) -> HostResult<DiscoveredBundle> {
     lilv_world_load_bundle(world.0, bundle_uri_node.as_ptr());
     lilv_world_load_specifications(world.0);
     lilv_world_load_plugin_classes(world.0);
+
+    Ok((world, bundle_uri_node, bundle_uri))
+}
+
+unsafe fn load_bundle_impl(bundle_dir: &Path) -> HostResult<DiscoveredBundle> {
+    let (world, _bundle_uri_node, bundle_uri) = open_bundle(bundle_dir)?;
 
     let plugins = lilv_world_get_all_plugins(world.0);
     let mut out = Vec::new();
@@ -219,6 +236,33 @@ unsafe fn load_bundle_impl(bundle_dir: &Path) -> HostResult<DiscoveredBundle> {
         uri: bundle_uri,
         plugins: out,
     })
+}
+
+unsafe fn instantiate_impl(
+    bundle_dir: &Path,
+    plugin_uri: &str,
+    sample_rate: f64,
+) -> HostResult<InstantiatedPlugin> {
+    let (world, _bundle_uri_node, bundle_uri) = open_bundle(bundle_dir)?;
+    let plugins = lilv_world_get_all_plugins(world.0);
+    let plugin_uri_node = uri_node(&world, plugin_uri)?;
+    let plugin = lilv_plugins_get_by_uri(plugins, plugin_uri_node.as_ptr());
+
+    if plugin.is_null() || !lilv_plugin_verify(plugin) {
+        return Err(HostError::LoadError(format!(
+            "LV2 plugin URI '{plugin_uri}' was not found in bundle '{bundle_uri}'"
+        )));
+    }
+
+    let features: [*const c_void; 1] = [std::ptr::null()];
+    let instance = lilv_plugin_instantiate(plugin, sample_rate, features.as_ptr());
+    if instance.is_null() {
+        return Err(HostError::InitError(format!(
+            "lilv_plugin_instantiate() returned NULL for '{plugin_uri}'"
+        )));
+    }
+
+    Ok(InstantiatedPlugin::new(instance, world))
 }
 
 fn trim_bundle_uri(uri: &str) -> &str {

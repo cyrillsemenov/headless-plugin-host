@@ -83,6 +83,10 @@ extern "C" {
     ) -> *const LilvPlugin;
     pub fn lilv_plugins_next(collection: *const LilvPlugins, iter: *mut LilvIter) -> *mut LilvIter;
     pub fn lilv_plugins_is_end(collection: *const LilvPlugins, iter: *const LilvIter) -> bool;
+    pub fn lilv_plugins_get_by_uri(
+        collection: *const LilvPlugins,
+        uri: *const LilvNode,
+    ) -> *const LilvPlugin;
 
     pub fn lilv_nodes_begin(collection: *const LilvNodes) -> *mut LilvIter;
     pub fn lilv_nodes_get(collection: *const LilvNodes, iter: *mut LilvIter) -> *const LilvNode;
