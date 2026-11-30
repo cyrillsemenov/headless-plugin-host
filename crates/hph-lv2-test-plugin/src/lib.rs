@@ -1,9 +1,9 @@
 //! Minimal native LV2 plugin used by `hph-lv2` live-instance tests.
 //!
-//! It checks the URID feature ABI, then exposes one audio input and one audio
-//! output. `run()` multiplies input samples by a fixed gain so host port
-//! routing can be verified with real `lilv`. Parameters, events, state, and
-//! latency remain out of scope.
+//! It checks the URID feature ABI, then exposes one audio input, one audio
+//! output, and one gain control port. `run()` multiplies input samples by the
+//! connected control value so host parameter routing can be verified with real
+//! `lilv`. Events, state, and latency remain out of scope.
 
 use hph_lv2_sys::{Lv2Descriptor, Lv2Feature, Lv2Handle, Lv2UridMap, Lv2UridUnmap};
 use std::ffi::{c_char, c_void, CStr};
@@ -12,11 +12,12 @@ const PLUGIN_URI: &[u8] = b"http://hph.example.org/lv2/step1#instance\0";
 const MAP_URI: &[u8] = b"http://lv2plug.in/ns/ext/urid#map\0";
 const UNMAP_URI: &[u8] = b"http://lv2plug.in/ns/ext/urid#unmap\0";
 const PROBE_URI: &[u8] = b"http://hph.example.org/lv2/urid#probe\0";
-const GAIN: f32 = 0.5;
+const DEFAULT_GAIN: f32 = 0.5;
 
 struct PluginState {
     input: *mut f32,
     output: *mut f32,
+    gain: *mut f32,
     activated: bool,
 }
 
@@ -113,6 +114,7 @@ unsafe extern "C" fn instantiate(
     Box::into_raw(Box::new(PluginState {
         input: std::ptr::null_mut(),
         output: std::ptr::null_mut(),
+        gain: std::ptr::null_mut(),
         activated: false,
     })) as Lv2Handle
 }
@@ -128,6 +130,7 @@ unsafe extern "C" fn connect_port(handle: Lv2Handle, port: u32, data: *mut c_voi
     match port {
         0 => state.input = data as *mut f32,
         1 => state.output = data as *mut f32,
+        2 => state.gain = data as *mut f32,
         _ => {}
     }
 }
@@ -142,7 +145,8 @@ unsafe extern "C" fn activate(handle: Lv2Handle) {
 
 /// # Safety
 /// `handle` must be an activated handle returned by `instantiate`, with both
-/// audio ports connected to buffers of at least `sample_count` frames.
+/// audio ports connected to buffers of at least `sample_count` frames. If no
+/// gain control port is connected, `DEFAULT_GAIN` is used.
 unsafe extern "C" fn run(handle: Lv2Handle, sample_count: u32) {
     if handle.is_null() {
         return;
@@ -152,10 +156,15 @@ unsafe extern "C" fn run(handle: Lv2Handle, sample_count: u32) {
         return;
     }
 
+    let gain = if state.gain.is_null() {
+        DEFAULT_GAIN
+    } else {
+        *state.gain
+    };
     let input = std::slice::from_raw_parts(state.input, sample_count as usize);
     let output = std::slice::from_raw_parts_mut(state.output, sample_count as usize);
     for (dst, src) in output.iter_mut().zip(input) {
-        *dst = *src * GAIN;
+        *dst = *src * gain;
     }
 }
 

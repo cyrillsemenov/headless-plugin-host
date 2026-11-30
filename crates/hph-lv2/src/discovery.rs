@@ -374,6 +374,18 @@ mod tests {
 
         const PLUGIN_URI: &str = "http://hph.example.org/lv2/step1#instance";
 
+        fn gain_event(value: f64) -> ProcessEvent {
+            ProcessEvent::ParamValue {
+                sample_offset: 0,
+                param_id: 2,
+                note_id: -1,
+                port_index: -1,
+                channel: -1,
+                key: -1,
+                value,
+            }
+        }
+
         static BUNDLE_COUNTER: AtomicU32 = AtomicU32::new(0);
 
         fn library_name() -> &'static str {
@@ -493,6 +505,15 @@ mod tests {
                      \x20       lv2:symbol \"out\" ;\n\
                      \x20       lv2:name \"Output\"\n\
                      \x20   ] ;\n\
+                     \x20   lv2:port [\n\
+                     \x20       a lv2:InputPort , lv2:ControlPort ;\n\
+                     \x20       lv2:index 2 ;\n\
+                     \x20       lv2:symbol \"gain\" ;\n\
+                     \x20       lv2:name \"Gain\" ;\n\
+                     \x20       lv2:default 0.5 ;\n\
+                     \x20       lv2:minimum 0.0 ;\n\
+                     \x20       lv2:maximum 1.0\n\
+                     \x20   ] ;\n\
                      \x20   lv2:binary <{binary_uri}> .\n"
                 ),
             )?;
@@ -521,15 +542,25 @@ mod tests {
             let (inputs, outputs) = InstantiatedPlugin::audio_port_indices(&plugin.ports);
             assert_eq!(inputs, vec![0]);
             assert_eq!(outputs, vec![1]);
+            let control = plugin
+                .ports
+                .iter()
+                .find(|port| port.is_control)
+                .ok_or_else(|| "test bundle contained no control port".to_string())?;
+            assert_eq!(control.index, 2);
 
             let instantiated = system_discovery().instantiate(&dir, PLUGIN_URI, 48_000.0)?;
             instantiated.activate()?;
 
             let mut input: Vec<f32> = (0..64).map(|value| value as f32).collect();
             let mut output = vec![0.0f32; input.len()];
+            let mut gain = 0.5f32;
             let frames = input.len() as u32;
             unsafe { instantiated.connect_port(inputs[0], input.as_mut_ptr() as *mut c_void) }?;
             unsafe { instantiated.connect_port(outputs[0], output.as_mut_ptr() as *mut c_void) }?;
+            unsafe {
+                instantiated.connect_port(control.index, &mut gain as *mut f32 as *mut c_void)
+            }?;
             instantiated.run(frames)?;
             instantiated.deactivate()?;
 
@@ -592,6 +623,61 @@ mod tests {
             assert_eq!(status, ProcessStatus::Continue);
             let expected: Vec<f32> = input.iter().map(|value| value * 0.5).collect();
             assert_eq!(output, expected);
+
+            instance.stop_processing();
+            instance.deactivate();
+            drop(instance);
+            drop(bundle);
+            fs::remove_dir_all(&dir)?;
+            Ok(())
+        }
+
+        #[test]
+        fn real_lilv_param_events_and_flush_change_output() -> Result<(), Box<dyn std::error::Error>>
+        {
+            let dir = temp_bundle()?;
+            let bundle = crate::bundle::Lv2Bundle::load_with(system_discovery(), &dir)?;
+            let mut instance = bundle.create_instance(Some(PLUGIN_URI))?;
+            assert_eq!(instance.get_param_value(2), Some(0.5));
+
+            let mut out_events = Vec::new();
+            instance.flush_params(&[gain_event(0.25)], &mut out_events)?;
+            assert_eq!(instance.get_param_value(2), Some(0.25));
+
+            instance.activate(48_000.0, 1, 512)?;
+            instance.start_processing()?;
+            assert_eq!(instance.get_param_value(2), Some(0.25));
+
+            let input = vec![2.0f32; 64];
+            let mut output = vec![0.0f32; input.len()];
+
+            {
+                let inputs: [&[f32]; 1] = [&input];
+                let mut outputs: [&mut [f32]; 1] = [&mut output];
+                let mut buffers = AudioProcessBuffers {
+                    inputs: &inputs,
+                    outputs: &mut outputs,
+                    num_frames: input.len(),
+                    steady_time: 0,
+                };
+                instance.process(&mut buffers, &[], &mut out_events)?;
+            }
+            assert_eq!(output, vec![0.5f32; input.len()]);
+
+            output.fill(0.0);
+            {
+                let inputs: [&[f32]; 1] = [&input];
+                let mut outputs: [&mut [f32]; 1] = [&mut output];
+                let mut buffers = AudioProcessBuffers {
+                    inputs: &inputs,
+                    outputs: &mut outputs,
+                    num_frames: input.len(),
+                    steady_time: 64,
+                };
+                instance.process(&mut buffers, &[gain_event(0.75)], &mut out_events)?;
+            }
+            assert_eq!(instance.get_param_value(2), Some(0.75));
+            assert_eq!(output, vec![1.5f32; input.len()]);
 
             instance.stop_processing();
             instance.deactivate();

@@ -1,7 +1,8 @@
 //! `PluginInstance` implementation for LV2 plugins.
 //!
 //! Phase 3 step 4 wires live instances into the normal hph lifecycle and audio
-//! path. Parameters, events, state, and latency remain deferred to later steps.
+//! path. Step 5 applies host parameter events to LV2 control ports; events,
+//! state, and latency remain deferred to later steps.
 
 use crate::discovery::{DiscoveredPlugin, InstantiatedPlugin};
 use crate::uri;
@@ -24,7 +25,6 @@ pub struct Lv2PluginInstance {
     audio_inputs: Vec<u32>,
     audio_outputs: Vec<u32>,
     control_ports: Vec<u32>,
-    control_defaults: Vec<f32>,
     control_values: Vec<f32>,
     cv_ports: Vec<u32>,
     cv_buffers: Vec<Vec<f32>>,
@@ -53,6 +53,8 @@ impl Lv2PluginInstance {
             .collect();
         cv_ports.sort_unstable();
 
+        let control_values: Vec<f32> = control_ports.iter().map(|(_, value)| *value).collect();
+
         Self {
             descriptor,
             plugin,
@@ -63,13 +65,16 @@ impl Lv2PluginInstance {
             max_frames: 0,
             audio_inputs,
             audio_outputs,
-            control_defaults: control_ports.iter().map(|(_, value)| *value).collect(),
             control_ports: control_ports.into_iter().map(|(index, _)| index).collect(),
-            control_values: Vec::new(),
+            control_values,
             cv_ports,
             cv_buffers: Vec::new(),
             silence: Vec::new(),
         }
+    }
+
+    fn control_slot(&self, id: u32) -> Option<usize> {
+        self.control_ports.iter().position(|&port| port == id)
     }
 
     fn control_port(&self, id: u32) -> Option<&crate::discovery::DiscoveredPort> {
@@ -77,6 +82,46 @@ impl Lv2PluginInstance {
             .ports
             .iter()
             .find(|port| port.index == id && port.is_control && !port.is_cv)
+    }
+
+    /// Apply host parameter events to the control-port scratch values that are
+    /// connected to the live LV2 instance for each process block.
+    fn apply_param_events(&mut self, events: &[ProcessEvent]) -> HostResult<()> {
+        for event in events {
+            match event {
+                ProcessEvent::ParamValue {
+                    param_id, value, ..
+                } => {
+                    let port = self.control_port(*param_id).ok_or_else(|| {
+                        HostError::Unsupported(format!(
+                            "LV2 parameter ID {param_id} is not a control port"
+                        ))
+                    })?;
+                    let slot = self.control_slot(*param_id).ok_or_else(|| {
+                        HostError::Unsupported(format!(
+                            "LV2 parameter ID {param_id} is not a control port"
+                        ))
+                    })?;
+                    let min = port.min.unwrap_or(0.0);
+                    let max = port.max.unwrap_or(1.0);
+                    let (low, high) = if min <= max { (min, max) } else { (max, min) };
+                    self.control_values[slot] = (*value).clamp(low, high) as f32;
+                }
+                ProcessEvent::ParamMod { .. } => {
+                    return Err(HostError::Unsupported(
+                        "LV2 parameter modulation is not supported until a later step".into(),
+                    ));
+                }
+                ProcessEvent::NoteOn { .. }
+                | ProcessEvent::NoteOff { .. }
+                | ProcessEvent::Midi1 { .. } => {
+                    return Err(HostError::Unsupported(
+                        "LV2 note and MIDI events are not supported until Phase 5".into(),
+                    ));
+                }
+            }
+        }
+        Ok(())
     }
 }
 
@@ -202,7 +247,7 @@ impl PluginInstance for Lv2PluginInstance {
                     is_hidden: false,
                     is_readonly: false,
                     is_bypass: false,
-                    is_automatable: false,
+                    is_automatable: true,
                     is_automatable_per_note_id: false,
                     is_automatable_per_key: false,
                     is_automatable_per_channel: false,
@@ -220,7 +265,10 @@ impl PluginInstance for Lv2PluginInstance {
     }
 
     fn get_param_value(&self, param_id: u32) -> Option<f64> {
-        self.control_port(param_id).and_then(|port| port.default)
+        self.control_slot(param_id)
+            .and_then(|slot| self.control_values.get(slot))
+            .map(|value| f64::from(*value))
+            .or_else(|| self.control_port(param_id).and_then(|port| port.default))
     }
 
     fn param_value_to_text(&self, _param_id: u32, value: f64) -> Option<String> {
@@ -229,6 +277,14 @@ impl PluginInstance for Lv2PluginInstance {
 
     fn param_text_to_value(&self, _param_id: u32, text: &str) -> Option<f64> {
         text.trim().parse::<f64>().ok()
+    }
+
+    fn flush_params(
+        &mut self,
+        events: &[ProcessEvent],
+        _out_events: &mut Vec<ProcessEvent>,
+    ) -> HostResult<()> {
+        self.apply_param_events(events)
     }
 
     fn activate(&mut self, sample_rate: f64, _min_frames: u32, max_frames: u32) -> HostResult<()> {
@@ -266,7 +322,8 @@ impl PluginInstance for Lv2PluginInstance {
         live.activate()?;
 
         self.max_frames = (max_frames as usize).max(256);
-        self.control_values.clone_from(&self.control_defaults);
+        // Control values are deliberately kept across activation so values
+        // flushed before activate() are still connected to the live instance.
         self.cv_buffers = vec![vec![0.0f32; self.max_frames]; self.cv_ports.len()];
         self.silence = vec![0.0f32; self.max_frames];
         self.activated = true;
@@ -303,11 +360,7 @@ impl PluginInstance for Lv2PluginInstance {
                 "Cannot process a deactivated LV2 plugin".into(),
             ));
         }
-        if !in_events.is_empty() {
-            return Err(HostError::Unsupported(
-                "LV2 events and parameter automation are not supported until a later step".into(),
-            ));
-        }
+        self.apply_param_events(in_events)?;
 
         let frames = buffers.num_frames;
         if frames > self.max_frames {
@@ -435,6 +488,18 @@ mod tests {
         )
     }
 
+    fn param_event(param_id: u32, value: f64) -> ProcessEvent {
+        ProcessEvent::ParamValue {
+            sample_offset: 0,
+            param_id,
+            note_id: -1,
+            port_index: -1,
+            channel: -1,
+            key: -1,
+            value,
+        }
+    }
+
     #[test]
     fn audio_ports_and_params_are_derived_from_discovery() {
         let inst = instance();
@@ -447,7 +512,58 @@ mod tests {
         assert_eq!(params.len(), 1);
         assert_eq!(params[0].id, 2);
         assert_eq!(params[0].default_value, 0.25);
+        assert!(params[0].flags.is_automatable);
         assert_eq!(inst.get_param_value(2), Some(0.25));
+    }
+
+    #[test]
+    fn flush_params_updates_live_control_values() {
+        let mut inst = instance();
+        let mut out_events = Vec::new();
+
+        assert!(inst
+            .flush_params(&[param_event(2, 0.75)], &mut out_events)
+            .is_ok());
+        assert_eq!(inst.get_param_value(2), Some(0.75));
+    }
+
+    #[test]
+    fn control_values_are_clamped_to_port_range() {
+        let mut inst = instance();
+        let mut out_events = Vec::new();
+
+        assert!(inst
+            .flush_params(&[param_event(2, 5.0)], &mut out_events)
+            .is_ok());
+        assert_eq!(inst.get_param_value(2), Some(1.0));
+
+        assert!(inst
+            .flush_params(&[param_event(2, -1.0)], &mut out_events)
+            .is_ok());
+        assert_eq!(inst.get_param_value(2), Some(0.0));
+    }
+
+    #[test]
+    fn unsupported_events_are_rejected() {
+        let mut inst = instance();
+        let mut out_events = Vec::new();
+        let note = ProcessEvent::NoteOn {
+            sample_offset: 0,
+            port_index: 0,
+            channel: 0,
+            key: 60,
+            note_id: 1,
+            velocity: 0.5,
+        };
+
+        assert!(matches!(
+            inst.flush_params(&[note], &mut out_events),
+            Err(HostError::Unsupported(_))
+        ));
+        assert!(matches!(
+            inst.flush_params(&[param_event(99, 0.5)], &mut out_events),
+            Err(HostError::Unsupported(_))
+        ));
     }
 
     #[test]
