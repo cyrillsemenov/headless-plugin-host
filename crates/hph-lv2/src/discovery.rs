@@ -12,18 +12,14 @@
 mod imp;
 
 use crate::uri;
-#[cfg(not(all(
-    feature = "system-lilv",
-    any(target_os = "linux", target_os = "macos", target_os = "windows")
-)))]
-use hph_core::HostError;
-use hph_core::HostResult;
+use hph_core::{HostError, HostResult};
 #[cfg(all(
     feature = "system-lilv",
     any(target_os = "linux", target_os = "macos", target_os = "windows")
 ))]
 use hph_lv2_sys::lilv_instance_free;
-use hph_lv2_sys::LilvInstance;
+use hph_lv2_sys::{LilvInstance, Lv2Descriptor, Lv2Handle};
+use std::ffi::c_void;
 use std::path::Path;
 
 #[derive(Debug, Clone)]
@@ -123,6 +119,73 @@ impl InstantiatedPlugin {
             _world: world,
             _features: features,
         }
+    }
+
+    /// Audio port indices ordered as hph should map its planar buffers.
+    pub(crate) fn audio_port_indices(ports: &[DiscoveredPort]) -> (Vec<u32>, Vec<u32>) {
+        let mut inputs = Vec::new();
+        let mut outputs = Vec::new();
+        for port in ports.iter().filter(|port| port.is_audio) {
+            if port.is_input {
+                inputs.push(port.index);
+            } else {
+                outputs.push(port.index);
+            }
+        }
+        inputs.sort_unstable();
+        outputs.sort_unstable();
+        (inputs, outputs)
+    }
+
+    fn instance_parts(&self) -> HostResult<(&Lv2Descriptor, Lv2Handle)> {
+        if self.instance.is_null() {
+            return Err(HostError::InitError("LV2 instance pointer is NULL".into()));
+        }
+        let instance = unsafe { &*self.instance };
+        if instance.lv2_descriptor.is_null() {
+            return Err(HostError::InitError(
+                "LV2 instance descriptor pointer is NULL".into(),
+            ));
+        }
+        let descriptor = unsafe { &*instance.lv2_descriptor };
+        Ok((descriptor, instance.lv2_handle))
+    }
+
+    /// # Safety
+    /// `data` must point to a valid buffer of the port's declared type and must
+    /// remain valid until the next `connect_port` call or instance teardown.
+    pub(crate) unsafe fn connect_port(&self, index: u32, data: *mut c_void) -> HostResult<()> {
+        let (descriptor, handle) = self.instance_parts()?;
+        let connect_port = descriptor.connect_port.ok_or_else(|| {
+            HostError::InitError("LV2 descriptor has no connect_port callback".into())
+        })?;
+        unsafe { connect_port(handle, index, data) };
+        Ok(())
+    }
+
+    pub(crate) fn activate(&self) -> HostResult<()> {
+        let (descriptor, handle) = self.instance_parts()?;
+        if let Some(activate) = descriptor.activate {
+            unsafe { activate(handle) };
+        }
+        Ok(())
+    }
+
+    pub(crate) fn deactivate(&self) -> HostResult<()> {
+        let (descriptor, handle) = self.instance_parts()?;
+        if let Some(deactivate) = descriptor.deactivate {
+            unsafe { deactivate(handle) };
+        }
+        Ok(())
+    }
+
+    pub(crate) fn run(&self, sample_count: u32) -> HostResult<()> {
+        let (descriptor, handle) = self.instance_parts()?;
+        let run = descriptor
+            .run
+            .ok_or_else(|| HostError::InitError("LV2 descriptor has no run callback".into()))?;
+        unsafe { run(handle, sample_count) };
+        Ok(())
     }
 }
 
@@ -237,6 +300,38 @@ mod tests {
         assert!(strings.contains(&"optional:http://example.org/optional".to_string()));
     }
 
+    fn audio_port(index: u32, is_input: bool) -> DiscoveredPort {
+        DiscoveredPort {
+            index,
+            symbol: format!("port-{index}"),
+            name: format!("Port {index}"),
+            is_input,
+            is_audio: true,
+            is_control: false,
+            is_cv: false,
+            is_atom: false,
+            supports_midi: false,
+            default: None,
+            min: None,
+            max: None,
+        }
+    }
+
+    #[test]
+    fn audio_port_indices_are_sorted_by_lv2_index() {
+        let ports = vec![
+            audio_port(2, false),
+            DiscoveredPort {
+                is_audio: false,
+                ..audio_port(1, true)
+            },
+            audio_port(0, true),
+        ];
+        let (inputs, outputs) = InstantiatedPlugin::audio_port_indices(&ports);
+        assert_eq!(inputs, vec![0]);
+        assert_eq!(outputs, vec![2]);
+    }
+
     #[test]
     fn system_discovery_without_lilv_is_explicitly_unsupported() {
         #[cfg(not(all(
@@ -339,7 +434,7 @@ mod tests {
         ) -> Result<PathBuf, Box<dyn std::error::Error>> {
             let id = BUNDLE_COUNTER.fetch_add(1, Ordering::Relaxed);
             let dir =
-                std::env::temp_dir().join(format!("hph-lv2-step1-{}-{id}", std::process::id()));
+                std::env::temp_dir().join(format!("hph-lv2-step3-{}-{id}", std::process::id()));
             if dir.exists() {
                 fs::remove_dir_all(&dir)?;
             }
@@ -386,6 +481,12 @@ mod tests {
                      \x20       lv2:symbol \"in\" ;\n\
                      \x20       lv2:name \"Input\"\n\
                      \x20   ] ;\n\
+                     \x20   lv2:port [\n\
+                     \x20       a lv2:OutputPort , lv2:AudioPort ;\n\
+                     \x20       lv2:index 1 ;\n\
+                     \x20       lv2:symbol \"out\" ;\n\
+                     \x20       lv2:name \"Output\"\n\
+                     \x20   ] ;\n\
                      \x20   lv2:binary <{binary_uri}> .\n"
                 ),
             )?;
@@ -397,6 +498,38 @@ mod tests {
             let dir = temp_bundle()?;
             let instantiated = system_discovery().instantiate(&dir, PLUGIN_URI, 48_000.0)?;
             assert!(!instantiated.instance.is_null());
+            drop(instantiated);
+            fs::remove_dir_all(&dir)?;
+            Ok(())
+        }
+
+        #[test]
+        fn real_lilv_connects_audio_ports_and_runs() -> Result<(), Box<dyn std::error::Error>> {
+            let dir = temp_bundle()?;
+
+            let discovered = system_discovery().load_bundle(&dir)?;
+            let plugin = discovered
+                .plugins
+                .first()
+                .ok_or_else(|| "test bundle contained no plugin".to_string())?;
+            let (inputs, outputs) = InstantiatedPlugin::audio_port_indices(&plugin.ports);
+            assert_eq!(inputs, vec![0]);
+            assert_eq!(outputs, vec![1]);
+
+            let instantiated = system_discovery().instantiate(&dir, PLUGIN_URI, 48_000.0)?;
+            instantiated.activate()?;
+
+            let mut input: Vec<f32> = (0..64).map(|value| value as f32).collect();
+            let mut output = vec![0.0f32; input.len()];
+            let frames = input.len() as u32;
+            unsafe { instantiated.connect_port(inputs[0], input.as_mut_ptr() as *mut c_void) }?;
+            unsafe { instantiated.connect_port(outputs[0], output.as_mut_ptr() as *mut c_void) }?;
+            instantiated.run(frames)?;
+            instantiated.deactivate()?;
+
+            let expected: Vec<f32> = input.iter().map(|value| value * 0.5).collect();
+            assert_eq!(output, expected);
+
             drop(instantiated);
             fs::remove_dir_all(&dir)?;
             Ok(())

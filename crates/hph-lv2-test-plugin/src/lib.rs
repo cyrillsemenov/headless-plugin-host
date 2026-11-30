@@ -1,45 +1,24 @@
 //! Minimal native LV2 plugin used by `hph-lv2` live-instance tests.
 //!
-//! This crate intentionally implements only the descriptor, lifecycle, and
-//! URID feature checks needed to prove the host ABI. Port routing, audio
-//! processing, and parameters belong to later Phase 3 steps.
+//! It checks the URID feature ABI, then exposes one audio input and one audio
+//! output. `run()` multiplies input samples by a fixed gain so host port
+//! routing can be verified with real `lilv`. Parameters, events, state, and
+//! latency remain out of scope.
 
-use hph_lv2_sys::{Lv2Feature, Lv2UridMap, Lv2UridUnmap};
+use hph_lv2_sys::{Lv2Descriptor, Lv2Feature, Lv2Handle, Lv2UridMap, Lv2UridUnmap};
 use std::ffi::{c_char, c_void, CStr};
 
 const PLUGIN_URI: &[u8] = b"http://hph.example.org/lv2/step1#instance\0";
 const MAP_URI: &[u8] = b"http://lv2plug.in/ns/ext/urid#map\0";
 const UNMAP_URI: &[u8] = b"http://lv2plug.in/ns/ext/urid#unmap\0";
 const PROBE_URI: &[u8] = b"http://hph.example.org/lv2/urid#probe\0";
+const GAIN: f32 = 0.5;
 
-type Lv2Handle = *mut c_void;
-type InstantiateFn = unsafe extern "C" fn(
-    descriptor: *const Lv2Descriptor,
-    sample_rate: f64,
-    bundle_path: *const c_char,
-    features: *const *const Lv2Feature,
-) -> Lv2Handle;
-type ConnectPortFn = unsafe extern "C" fn(handle: Lv2Handle, port: u32, data: *mut c_void);
-type ActivateFn = unsafe extern "C" fn(handle: Lv2Handle);
-type RunFn = unsafe extern "C" fn(handle: Lv2Handle, sample_count: u32);
-type DeactivateFn = unsafe extern "C" fn(handle: Lv2Handle);
-type CleanupFn = unsafe extern "C" fn(handle: Lv2Handle);
-type ExtensionDataFn = unsafe extern "C" fn(uri: *const c_char) -> *const c_void;
-
-#[repr(C)]
-pub struct Lv2Descriptor {
-    pub uri: *const c_char,
-    pub instantiate: Option<InstantiateFn>,
-    pub connect_port: Option<ConnectPortFn>,
-    pub activate: Option<ActivateFn>,
-    pub run: Option<RunFn>,
-    pub deactivate: Option<DeactivateFn>,
-    pub cleanup: Option<CleanupFn>,
-    pub extension_data: Option<ExtensionDataFn>,
+struct PluginState {
+    input: *mut f32,
+    output: *mut f32,
+    activated: bool,
 }
-
-// The descriptor is immutable and shared across threads by the LV2 host.
-unsafe impl Sync for Lv2Descriptor {}
 
 static DESCRIPTOR: Lv2Descriptor = Lv2Descriptor {
     uri: PLUGIN_URI.as_ptr() as *const c_char,
@@ -131,31 +110,69 @@ unsafe extern "C" fn instantiate(
     if !features_are_valid(features) {
         return std::ptr::null_mut();
     }
-    Box::into_raw(Box::new(0u8)) as Lv2Handle
+    Box::into_raw(Box::new(PluginState {
+        input: std::ptr::null_mut(),
+        output: std::ptr::null_mut(),
+        activated: false,
+    })) as Lv2Handle
+}
+
+/// # Safety
+/// `handle` must be a live handle returned by `instantiate`. `data` must remain
+/// valid until this port is reconnecting or the instance is cleaned up.
+unsafe extern "C" fn connect_port(handle: Lv2Handle, port: u32, data: *mut c_void) {
+    if handle.is_null() || data.is_null() {
+        return;
+    }
+    let state = &mut *(handle as *mut PluginState);
+    match port {
+        0 => state.input = data as *mut f32,
+        1 => state.output = data as *mut f32,
+        _ => {}
+    }
 }
 
 /// # Safety
 /// `handle` must be a live handle returned by `instantiate`.
-unsafe extern "C" fn connect_port(_handle: Lv2Handle, _port: u32, _data: *mut c_void) {}
+unsafe extern "C" fn activate(handle: Lv2Handle) {
+    if !handle.is_null() {
+        (*(handle as *mut PluginState)).activated = true;
+    }
+}
+
+/// # Safety
+/// `handle` must be an activated handle returned by `instantiate`, with both
+/// audio ports connected to buffers of at least `sample_count` frames.
+unsafe extern "C" fn run(handle: Lv2Handle, sample_count: u32) {
+    if handle.is_null() {
+        return;
+    }
+    let state = &mut *(handle as *mut PluginState);
+    if !state.activated || state.input.is_null() || state.output.is_null() {
+        return;
+    }
+
+    let input = std::slice::from_raw_parts(state.input, sample_count as usize);
+    let output = std::slice::from_raw_parts_mut(state.output, sample_count as usize);
+    for (dst, src) in output.iter_mut().zip(input) {
+        *dst = *src * GAIN;
+    }
+}
 
 /// # Safety
 /// `handle` must be a live handle returned by `instantiate`.
-unsafe extern "C" fn activate(_handle: Lv2Handle) {}
-
-/// # Safety
-/// `handle` must be a live handle returned by `instantiate`.
-unsafe extern "C" fn run(_handle: Lv2Handle, _sample_count: u32) {}
-
-/// # Safety
-/// `handle` must be a live handle returned by `instantiate`.
-unsafe extern "C" fn deactivate(_handle: Lv2Handle) {}
+unsafe extern "C" fn deactivate(handle: Lv2Handle) {
+    if !handle.is_null() {
+        (*(handle as *mut PluginState)).activated = false;
+    }
+}
 
 /// # Safety
 /// `handle` must be a live handle returned by `instantiate` and must not be
 /// used after this call.
 unsafe extern "C" fn cleanup(handle: Lv2Handle) {
     if !handle.is_null() {
-        drop(Box::from_raw(handle as *mut u8));
+        drop(Box::from_raw(handle as *mut PluginState));
     }
 }
 

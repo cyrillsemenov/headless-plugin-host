@@ -6,8 +6,8 @@
 //! builds remain unchanged on every platform.
 //!
 //! Only exported C functions are declared. Helpers that are `static inline` in
-//! `lilv.h` (for example `lilv_instance_run`) are deliberately not declared as
-//! symbols; they will be reimplemented locally when audio processing is added.
+//! `lilv.h` (for example `lilv_instance_run`) are mirrored as ABI structs and
+//! reimplemented locally by `hph-lv2` instead of being declared as symbols.
 
 use libc::{c_char, c_void};
 
@@ -31,9 +31,15 @@ pub struct LilvPortImpl {
     _unused: [u8; 0],
 }
 
+/// ABI mirror of `LilvInstanceImpl` from `lilv.h`.
+///
+/// The layout is public because `lilv` exposes it to allow inlining of the
+/// performance-critical instance helpers.
 #[repr(C)]
 pub struct LilvInstanceImpl {
-    _unused: [u8; 0],
+    pub lv2_descriptor: *const Lv2Descriptor,
+    pub lv2_handle: Lv2Handle,
+    pub pimpl: *mut c_void,
 }
 
 #[repr(C)]
@@ -54,6 +60,9 @@ pub type LilvPluginClasses = c_void;
 pub type LilvScalePoints = c_void;
 pub type LilvUIs = c_void;
 
+/// Opaque plugin instance handle from `lv2.h`.
+pub type Lv2Handle = *mut c_void;
+
 /// Numeric URI identifier from `lv2/urid/urid.h`.
 pub type Lv2Urid = u32;
 
@@ -63,6 +72,36 @@ pub struct Lv2Feature {
     pub uri: *const c_char,
     pub data: *mut c_void,
 }
+
+pub type Lv2InstantiateFn = unsafe extern "C" fn(
+    descriptor: *const Lv2Descriptor,
+    sample_rate: f64,
+    bundle_path: *const c_char,
+    features: *const *const Lv2Feature,
+) -> Lv2Handle;
+pub type Lv2ConnectPortFn = unsafe extern "C" fn(handle: Lv2Handle, port: u32, data: *mut c_void);
+pub type Lv2ActivateFn = unsafe extern "C" fn(handle: Lv2Handle);
+pub type Lv2RunFn = unsafe extern "C" fn(handle: Lv2Handle, sample_count: u32);
+pub type Lv2DeactivateFn = unsafe extern "C" fn(handle: Lv2Handle);
+pub type Lv2CleanupFn = unsafe extern "C" fn(handle: Lv2Handle);
+pub type Lv2ExtensionDataFn = unsafe extern "C" fn(uri: *const c_char) -> *const c_void;
+
+/// ABI mirror of `LV2_Descriptor` from `lv2.h`.
+#[repr(C)]
+pub struct Lv2Descriptor {
+    pub uri: *const c_char,
+    pub instantiate: Option<Lv2InstantiateFn>,
+    pub connect_port: Option<Lv2ConnectPortFn>,
+    pub activate: Option<Lv2ActivateFn>,
+    pub run: Option<Lv2RunFn>,
+    pub deactivate: Option<Lv2DeactivateFn>,
+    pub cleanup: Option<Lv2CleanupFn>,
+    pub extension_data: Option<Lv2ExtensionDataFn>,
+}
+
+// Descriptors are immutable plugin metadata shared by the host and the
+// dynamic library.
+unsafe impl Sync for Lv2Descriptor {}
 
 /// ABI mirror of `LV2_URID_Map` from `lv2/urid/urid.h`.
 #[repr(C)]
