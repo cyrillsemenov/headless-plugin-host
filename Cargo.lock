@@ -399,7 +399,7 @@ dependencies = [
 name = "hph-lv2-test-plugin"
 version = "0.1.0"
 dependencies = [
- "libc",
+ "hph-lv2-sys",
 ]
 
 [[package]]

@@ -1,10 +1,19 @@
 //! LV2 backend for `hph`.
 //!
 //! Phase 2 implements discovery and descriptor/port reporting via `lilv`.
-//! Audio processing and state remain explicitly unsupported until later phases.
+//! Phase 3 adds live instances and host features; audio processing and state
+//! remain explicitly unsupported until later steps.
 
 pub mod bundle;
 pub(crate) mod discovery;
+#[cfg_attr(
+    not(all(
+        feature = "system-lilv",
+        any(target_os = "linux", target_os = "macos", target_os = "windows")
+    )),
+    allow(dead_code)
+)]
+pub(crate) mod features;
 pub mod instance;
 pub mod uri;
 

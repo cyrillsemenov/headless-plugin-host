@@ -8,7 +8,7 @@ license.workspace = true
 crate-type = ["cdylib"]
 
 [dependencies]
-libc.workspace = true
+hph-lv2-sys.workspace = true
 
 [lints]
 workspace = true

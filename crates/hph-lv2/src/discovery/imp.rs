@@ -3,10 +3,11 @@
 use super::{
     DiscoveredBundle, DiscoveredPlugin, DiscoveredPort, InstantiatedPlugin, LilvDiscovery,
 };
+use crate::features::HostFeatures;
 use crate::uri;
 use hph_core::{HostError, HostResult};
 use hph_lv2_sys::*;
-use std::ffi::{c_void, CStr, CString};
+use std::ffi::{CStr, CString};
 use std::path::Path;
 
 pub(crate) struct LilvSystemDiscovery;
@@ -254,15 +255,28 @@ unsafe fn instantiate_impl(
         )));
     }
 
-    let features: [*const c_void; 1] = [std::ptr::null()];
-    let instance = lilv_plugin_instantiate(plugin, sample_rate, features.as_ptr());
+    let required = OwnedNodes::from_raw(lilv_plugin_get_required_features(plugin));
+    let unsupported: Vec<String> = collection_strings(&required)
+        .into_iter()
+        .filter(|feature| !uri::SUPPORTED_FEATURES.contains(&feature.as_str()))
+        .collect();
+    if !unsupported.is_empty() {
+        return Err(HostError::Unsupported(format!(
+            "LV2 plugin '{plugin_uri}' requires unsupported feature(s): {}",
+            unsupported.join(", ")
+        )));
+    }
+
+    let features = HostFeatures::new()?;
+    let feature_array = features.as_feature_array();
+    let instance = lilv_plugin_instantiate(plugin, sample_rate, feature_array.as_ptr());
     if instance.is_null() {
         return Err(HostError::InitError(format!(
             "lilv_plugin_instantiate() returned NULL for '{plugin_uri}'"
         )));
     }
 
-    Ok(InstantiatedPlugin::new(instance, world))
+    Ok(InstantiatedPlugin::new(instance, world, features))
 }
 
 fn trim_bundle_uri(uri: &str) -> &str {

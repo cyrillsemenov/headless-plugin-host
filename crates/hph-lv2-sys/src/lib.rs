@@ -54,6 +54,30 @@ pub type LilvPluginClasses = c_void;
 pub type LilvScalePoints = c_void;
 pub type LilvUIs = c_void;
 
+/// Numeric URI identifier from `lv2/urid/urid.h`.
+pub type Lv2Urid = u32;
+
+/// ABI mirror of `LV2_Feature` from `lv2.h`.
+#[repr(C)]
+pub struct Lv2Feature {
+    pub uri: *const c_char,
+    pub data: *mut c_void,
+}
+
+/// ABI mirror of `LV2_URID_Map` from `lv2/urid/urid.h`.
+#[repr(C)]
+pub struct Lv2UridMap {
+    pub handle: *mut c_void,
+    pub map: Option<unsafe extern "C" fn(handle: *mut c_void, uri: *const c_char) -> Lv2Urid>,
+}
+
+/// ABI mirror of `LV2_URID_Unmap` from `lv2/urid/urid.h`.
+#[repr(C)]
+pub struct Lv2UridUnmap {
+    pub handle: *mut c_void,
+    pub unmap: Option<unsafe extern "C" fn(handle: *mut c_void, urid: Lv2Urid) -> *const c_char>,
+}
+
 extern "C" {
     pub fn lilv_free(ptr: *mut c_void);
     pub fn lilv_file_uri_parse(uri: *const c_char, hostname: *mut *mut c_char) -> *mut c_char;
@@ -113,7 +137,7 @@ extern "C" {
     pub fn lilv_plugin_instantiate(
         plugin: *const LilvPlugin,
         sample_rate: f64,
-        features: *const *const c_void,
+        features: *const *const Lv2Feature,
     ) -> *mut LilvInstance;
 
     pub fn lilv_port_get_symbol(

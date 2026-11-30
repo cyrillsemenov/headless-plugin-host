@@ -1,8 +1,8 @@
-//! Discovery-only `PluginInstance` implementation for LV2 plugins.
+//! Discovery-oriented `PluginInstance` implementation for LV2 plugins.
 //!
 //! Phase 2 exposes descriptors, ports, parameters, and feature support through
-//! the existing `hph inspect` path. Actual LV2 instantiation and audio
-//! processing are deliberately deferred to Phase 3 and report `Unsupported`.
+//! the existing `hph inspect` path. Audio processing and state remain deferred
+//! to later Phase 3 steps and report `Unsupported`.
 
 use crate::discovery::DiscoveredPlugin;
 use crate::uri;
@@ -52,11 +52,16 @@ impl PluginContractChecks for Lv2PluginInstance {
         }
 
         for feature in &self.plugin.optional_features {
+            let supported = uri::SUPPORTED_FEATURES.contains(&feature.as_str());
             out.push(ExtensionProbeResult {
                 name: format!("optional:{feature}"),
-                supported: false,
-                valid_vtable: false,
-                notes: "Optional LV2 feature is not used by hph in Phase 2".into(),
+                supported,
+                valid_vtable: supported,
+                notes: if supported {
+                    String::new()
+                } else {
+                    "Optional LV2 feature is not provided by hph".into()
+                },
             });
         }
 
@@ -307,7 +312,26 @@ mod tests {
     }
 
     #[test]
-    fn processing_reports_unsupported_in_phase_2() {
+    fn urid_features_are_reported_as_supported() {
+        let mut inst = instance();
+        inst.plugin.required_features = vec![uri::LV2_URID_MAP.into()];
+        inst.plugin.optional_features = vec![uri::LV2_URID_UNMAP.into()];
+
+        let probes = inst.probe_extensions();
+        assert!(probes.iter().any(|probe| {
+            probe.name == format!("required:{}", uri::LV2_URID_MAP)
+                && probe.supported
+                && probe.valid_vtable
+        }));
+        assert!(probes.iter().any(|probe| {
+            probe.name == format!("optional:{}", uri::LV2_URID_UNMAP)
+                && probe.supported
+                && probe.valid_vtable
+        }));
+    }
+
+    #[test]
+    fn processing_reports_unsupported_until_later_steps() {
         let mut inst = instance();
         assert!(matches!(
             inst.activate(48000.0, 1, 256),

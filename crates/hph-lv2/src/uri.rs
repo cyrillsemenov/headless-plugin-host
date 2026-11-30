@@ -13,6 +13,9 @@ pub const LV2_CONTROL_PORT: &str = "http://lv2plug.in/ns/lv2core#ControlPort";
 pub const LV2_CV_PORT: &str = "http://lv2plug.in/ns/lv2core#CVPort";
 pub const LV2_ATOM_PORT: &str = "http://lv2plug.in/ns/ext/atom#AtomPort";
 pub const LV2_MIDI_EVENT: &str = "http://lv2plug.in/ns/ext/midi#MidiEvent";
+pub const LV2_URID_NS: &str = "http://lv2plug.in/ns/ext/urid#";
+pub const LV2_URID_MAP: &str = "http://lv2plug.in/ns/ext/urid#map";
+pub const LV2_URID_UNMAP: &str = "http://lv2plug.in/ns/ext/urid#unmap";
 pub const LV2_OPTIONAL_FEATURE: &str = "http://lv2plug.in/ns/lv2core#optionalFeature";
 pub const LV2_REQUIRED_FEATURE: &str = "http://lv2plug.in/ns/lv2core#requiredFeature";
 pub const DOAP_NAME: &str = "http://usefulinc.com/ns/doap#name";
@@ -25,10 +28,9 @@ pub const LILV_OPTION_DYN_MANIFEST: &str = "http://drobilla.net/ns/lilv#dyn-mani
 
 /// LV2 features hph currently passes to plugin instantiation.
 ///
-/// Phase 2 only performs discovery, so this is intentionally empty. Required
-/// features not listed here are reported as unsupported rather than silently
-/// treated as available.
-pub const SUPPORTED_FEATURES: &[&str] = &[];
+/// Phase 3 step 2 supplies URID map/unmap. Required features not listed here
+/// are reported as unsupported rather than silently treated as available.
+pub const SUPPORTED_FEATURES: &[&str] = &[LV2_URID_MAP, LV2_URID_UNMAP];
 
 #[cfg(test)]
 mod tests {
@@ -42,6 +44,10 @@ mod tests {
         assert!(LV2_MINOR_VERSION.starts_with(LV2_CORE_NS));
         assert!(LV2_MICRO_VERSION.starts_with(LV2_CORE_NS));
         assert!(LV2_ATOM_PORT.starts_with("http://lv2plug.in/ns/ext/atom#"));
+        assert!(LV2_URID_MAP.starts_with(LV2_URID_NS));
+        assert!(LV2_URID_UNMAP.starts_with(LV2_URID_NS));
+        assert!(SUPPORTED_FEATURES.contains(&LV2_URID_MAP));
+        assert!(SUPPORTED_FEATURES.contains(&LV2_URID_UNMAP));
         assert!(DOAP_NAME.starts_with(DOAP_NS));
         assert!(FOAF_NAME.starts_with(FOAF_NS));
     }

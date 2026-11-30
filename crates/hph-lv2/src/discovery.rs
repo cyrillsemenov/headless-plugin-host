@@ -100,6 +100,7 @@ pub(crate) struct LilvWorldHandle;
 pub(crate) struct InstantiatedPlugin {
     pub(crate) instance: *mut LilvInstance,
     _world: LilvWorldHandle,
+    _features: crate::features::HostFeatures,
 }
 
 impl std::fmt::Debug for InstantiatedPlugin {
@@ -112,10 +113,15 @@ impl std::fmt::Debug for InstantiatedPlugin {
 
 #[allow(dead_code)]
 impl InstantiatedPlugin {
-    pub(crate) fn new(instance: *mut LilvInstance, world: LilvWorldHandle) -> Self {
+    pub(crate) fn new(
+        instance: *mut LilvInstance,
+        world: LilvWorldHandle,
+        features: crate::features::HostFeatures,
+    ) -> Self {
         Self {
             instance,
             _world: world,
+            _features: features,
         }
     }
 }
@@ -325,6 +331,12 @@ mod tests {
         }
 
         fn temp_bundle() -> Result<PathBuf, Box<dyn std::error::Error>> {
+            temp_bundle_with_required_feature(None)
+        }
+
+        fn temp_bundle_with_required_feature(
+            extra_required: Option<&str>,
+        ) -> Result<PathBuf, Box<dyn std::error::Error>> {
             let id = BUNDLE_COUNTER.fetch_add(1, Ordering::Relaxed);
             let dir =
                 std::env::temp_dir().join(format!("hph-lv2-step1-{}-{id}", std::process::id()));
@@ -340,6 +352,10 @@ mod tests {
                 "file:///{}",
                 binary_path.to_string_lossy().replace('\\', "/")
             );
+            let required_features = match extra_required {
+                Some(feature) => format!("urid:map , urid:unmap , <{feature}>"),
+                None => "urid:map , urid:unmap".to_string(),
+            };
             fs::write(
                 dir.join("manifest.ttl"),
                 format!(
@@ -356,10 +372,12 @@ mod tests {
                 format!(
                     "@prefix lv2: <http://lv2plug.in/ns/lv2core#> .\n\
                      @prefix doap: <http://usefulinc.com/ns/doap#> .\n\
+                     @prefix urid: <http://lv2plug.in/ns/ext/urid#> .\n\
                      \n\
                      <{PLUGIN_URI}>\n\
                      \x20   a lv2:Plugin ;\n\
                      \x20   doap:name \"Phase 3 Live Instance Test\" ;\n\
+                     \x20   lv2:requiredFeature {required_features} ;\n\
                      \x20   lv2:minorVersion 1 ;\n\
                      \x20   lv2:microVersion 0 ;\n\
                      \x20   lv2:port [\n\
@@ -380,6 +398,19 @@ mod tests {
             let instantiated = system_discovery().instantiate(&dir, PLUGIN_URI, 48_000.0)?;
             assert!(!instantiated.instance.is_null());
             drop(instantiated);
+            fs::remove_dir_all(&dir)?;
+            Ok(())
+        }
+
+        #[test]
+        fn unsupported_required_feature_is_rejected() -> Result<(), Box<dyn std::error::Error>> {
+            let dir = temp_bundle_with_required_feature(Some(
+                "http://hph.example.org/lv2/features#unsupported",
+            ))?;
+            let err = system_discovery()
+                .instantiate(&dir, PLUGIN_URI, 48_000.0)
+                .unwrap_err();
+            assert!(matches!(err, hph_core::HostError::Unsupported(_)));
             fs::remove_dir_all(&dir)?;
             Ok(())
         }
