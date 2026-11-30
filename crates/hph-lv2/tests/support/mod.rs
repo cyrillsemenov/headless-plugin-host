@@ -3,7 +3,7 @@
 use std::env;
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 pub const PLUGIN_URI: &str = "http://hph.example.org/lv2/step1#instance";
@@ -38,38 +38,76 @@ fn workspace_root() -> Result<PathBuf, Box<dyn std::error::Error>> {
     })
 }
 
-fn built_library() -> Result<PathBuf, Box<dyn std::error::Error>> {
-    let name = library_name();
+fn target_dir() -> Result<PathBuf, Box<dyn std::error::Error>> {
+    match env::var_os("CARGO_TARGET_DIR") {
+        Some(dir) => Ok(PathBuf::from(dir)),
+        None => Ok(workspace_root()?.join("target")),
+    }
+}
+
+fn profile_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
 
     if let Ok(exe) = env::current_exe() {
-        if let Some(profile_dir) = exe.parent().and_then(Path::parent) {
-            let candidate = profile_dir.join(name);
-            if candidate.is_file() {
-                return Ok(candidate);
-            }
-        }
-        if let Some(deps_dir) = exe.parent() {
-            let candidate = deps_dir.join(name);
-            if candidate.is_file() {
-                return Ok(candidate);
+        for ancestor in exe.ancestors() {
+            let is_profile = ancestor
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name == "debug" || name == "release");
+            if is_profile && !dirs.iter().any(|dir| dir == ancestor) {
+                dirs.push(ancestor.to_path_buf());
             }
         }
     }
 
-    let target_dir = match env::var_os("CARGO_TARGET_DIR") {
-        Some(dir) => PathBuf::from(dir),
-        None => workspace_root()?.join("target"),
-    };
-    let candidate = target_dir.join("debug").join(name);
-    if candidate.is_file() {
-        return Ok(candidate);
+    if let Ok(target) = target_dir() {
+        for profile in ["debug", "release"] {
+            let dir = target.join(profile);
+            if !dirs.contains(&dir) {
+                dirs.push(dir);
+            }
+        }
     }
 
-    Err(format!(
-        "hph-lv2-test-plugin output was not found at {}",
-        candidate.display()
-    )
-    .into())
+    dirs
+}
+
+fn built_library() -> Result<PathBuf, Box<dyn std::error::Error>> {
+    let name = library_name();
+    let mut searched = Vec::new();
+
+    for profile in profile_dirs() {
+        let candidates = [profile.join(name), profile.join("deps").join(name)];
+
+        for candidate in candidates {
+            searched.push(candidate.clone());
+            if candidate.is_file() {
+                return Ok(candidate);
+            }
+        }
+
+        // A dev-dependency cdylib is emitted under the dependency's build
+        // directory rather than at the profile root. A clean CI checkout has
+        // no top-level artifact from an explicit `cargo build -p`.
+        let build_root = profile.join("build").join("hph-lv2-test-plugin");
+        if let Ok(entries) = fs::read_dir(&build_root) {
+            for entry in entries.flatten() {
+                let candidate = entry.path().join("out").join(name);
+                searched.push(candidate.clone());
+                if candidate.is_file() {
+                    return Ok(candidate);
+                }
+            }
+        }
+    }
+
+    let searched = searched
+        .iter()
+        .take(8)
+        .map(|path| path.display().to_string())
+        .collect::<Vec<_>>()
+        .join("\n  ");
+    Err(format!("hph-lv2-test-plugin output was not found. Searched:\n  {searched}").into())
 }
 
 pub fn temp_bundle(
