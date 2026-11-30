@@ -107,6 +107,11 @@ impl std::fmt::Debug for InstantiatedPlugin {
     }
 }
 
+// `PluginInstance` is `Send` but not `Sync`: the live instance may be moved to
+// another thread, while all calls are serialized through `&mut self`. The
+// pointer is never shared concurrently.
+unsafe impl Send for InstantiatedPlugin {}
+
 #[allow(dead_code)]
 impl InstantiatedPlugin {
     pub(crate) fn new(
@@ -361,6 +366,7 @@ mod tests {
     ))]
     mod live_instance {
         use super::*;
+        use hph_core::{AudioProcessBuffers, PluginBundle, ProcessEvent, ProcessStatus};
         use std::fs;
         use std::path::{Path, PathBuf};
         use std::process::Command;
@@ -531,6 +537,66 @@ mod tests {
             assert_eq!(output, expected);
 
             drop(instantiated);
+            fs::remove_dir_all(&dir)?;
+            Ok(())
+        }
+
+        #[test]
+        fn real_lilv_runs_through_plugin_instance_lifecycle(
+        ) -> Result<(), Box<dyn std::error::Error>> {
+            let dir = temp_bundle()?;
+            let bundle = crate::bundle::Lv2Bundle::load_with(system_discovery(), &dir)?;
+            let mut instance = bundle.create_instance(Some(PLUGIN_URI))?;
+
+            instance.deactivate();
+
+            let input: Vec<f32> = (0..64).map(|value| value as f32).collect();
+            let mut output = vec![0.0f32; input.len()];
+
+            let status = {
+                let inputs: [&[f32]; 1] = [&input];
+                let mut outputs: [&mut [f32]; 1] = [&mut output];
+                let mut buffers = AudioProcessBuffers {
+                    inputs: &inputs,
+                    outputs: &mut outputs,
+                    num_frames: input.len(),
+                    steady_time: 0,
+                };
+                let mut out_events = Vec::new();
+
+                assert!(matches!(
+                    instance.process(&mut buffers, &[], &mut out_events),
+                    Err(hph_core::HostError::ProcessError(_))
+                ));
+
+                instance.activate(48_000.0, 1, 512)?;
+                instance.activate(48_000.0, 1, 512)?;
+
+                let note = ProcessEvent::NoteOn {
+                    sample_offset: 0,
+                    port_index: 0,
+                    channel: 0,
+                    key: 60,
+                    note_id: 1,
+                    velocity: 0.5,
+                };
+                assert!(matches!(
+                    instance.process(&mut buffers, &[note], &mut out_events),
+                    Err(hph_core::HostError::Unsupported(_))
+                ));
+
+                instance.start_processing()?;
+                instance.process(&mut buffers, &[], &mut out_events)?
+            };
+
+            assert_eq!(status, ProcessStatus::Continue);
+            let expected: Vec<f32> = input.iter().map(|value| value * 0.5).collect();
+            assert_eq!(output, expected);
+
+            instance.stop_processing();
+            instance.deactivate();
+            drop(instance);
+            drop(bundle);
             fs::remove_dir_all(&dir)?;
             Ok(())
         }

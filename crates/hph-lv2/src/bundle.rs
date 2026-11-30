@@ -51,6 +51,7 @@ pub(crate) fn resolve_bundle_dir(path: &Path) -> HostResult<PathBuf> {
 
 struct Lv2BundleInner {
     discovered: DiscoveredBundle,
+    bundle_dir: PathBuf,
 }
 
 #[derive(Clone)]
@@ -76,7 +77,10 @@ impl Lv2Bundle {
         let bundle_dir = resolve_bundle_dir(path)?;
         let discovered = discovery.load_bundle(&bundle_dir)?;
         Ok(Arc::new(Self {
-            inner: Arc::new(Lv2BundleInner { discovered }),
+            inner: Arc::new(Lv2BundleInner {
+                discovered,
+                bundle_dir,
+            }),
         }))
     }
 }
@@ -136,6 +140,7 @@ impl PluginBundle for Lv2Bundle {
         Ok(Box::new(Lv2PluginInstance::new(
             descriptor_from_plugin(plugin),
             plugin.clone(),
+            self.inner.bundle_dir.clone(),
         )))
     }
 }

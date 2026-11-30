@@ -1,25 +1,75 @@
-//! Discovery-oriented `PluginInstance` implementation for LV2 plugins.
+//! `PluginInstance` implementation for LV2 plugins.
 //!
-//! Phase 2 exposes descriptors, ports, parameters, and feature support through
-//! the existing `hph inspect` path. Audio processing and state remain deferred
-//! to later Phase 3 steps and report `Unsupported`.
+//! Phase 3 step 4 wires live instances into the normal hph lifecycle and audio
+//! path. Parameters, events, state, and latency remain deferred to later steps.
 
-use crate::discovery::DiscoveredPlugin;
+use crate::discovery::{DiscoveredPlugin, InstantiatedPlugin};
 use crate::uri;
 use hph_core::{
     AudioPortInfo, ExtensionProbeResult, HostError, HostResult, ParamFlags, ParamInfo,
     PluginContractChecks, PluginDescriptorInfo, PluginGui, PluginInstance, ProcessEvent,
     ProcessStatus,
 };
+use std::ffi::c_void;
+use std::path::PathBuf;
 
 pub struct Lv2PluginInstance {
     descriptor: PluginDescriptorInfo,
     plugin: DiscoveredPlugin,
+    bundle_dir: PathBuf,
+    live: Option<InstantiatedPlugin>,
+    activated: bool,
+    sample_rate: f64,
+    max_frames: usize,
+    audio_inputs: Vec<u32>,
+    audio_outputs: Vec<u32>,
+    control_ports: Vec<u32>,
+    control_defaults: Vec<f32>,
+    control_values: Vec<f32>,
+    cv_ports: Vec<u32>,
+    cv_buffers: Vec<Vec<f32>>,
+    silence: Vec<f32>,
 }
 
 impl Lv2PluginInstance {
-    pub(crate) fn new(descriptor: PluginDescriptorInfo, plugin: DiscoveredPlugin) -> Self {
-        Self { descriptor, plugin }
+    pub(crate) fn new(
+        descriptor: PluginDescriptorInfo,
+        plugin: DiscoveredPlugin,
+        bundle_dir: PathBuf,
+    ) -> Self {
+        let (audio_inputs, audio_outputs) = InstantiatedPlugin::audio_port_indices(&plugin.ports);
+        let mut control_ports: Vec<(u32, f32)> = plugin
+            .ports
+            .iter()
+            .filter(|port| port.is_control && !port.is_cv)
+            .map(|port| (port.index, port.default.unwrap_or(0.0) as f32))
+            .collect();
+        control_ports.sort_unstable_by_key(|(index, _)| *index);
+        let mut cv_ports: Vec<u32> = plugin
+            .ports
+            .iter()
+            .filter(|port| port.is_cv)
+            .map(|port| port.index)
+            .collect();
+        cv_ports.sort_unstable();
+
+        Self {
+            descriptor,
+            plugin,
+            bundle_dir,
+            live: None,
+            activated: false,
+            sample_rate: 0.0,
+            max_frames: 0,
+            audio_inputs,
+            audio_outputs,
+            control_defaults: control_ports.iter().map(|(_, value)| *value).collect(),
+            control_ports: control_ports.into_iter().map(|(index, _)| index).collect(),
+            control_values: Vec::new(),
+            cv_ports,
+            cv_buffers: Vec::new(),
+            silence: Vec::new(),
+        }
     }
 
     fn control_port(&self, id: u32) -> Option<&crate::discovery::DiscoveredPort> {
@@ -84,7 +134,7 @@ impl PluginContractChecks for Lv2PluginInstance {
                 name: "latency-reporting".into(),
                 supported: false,
                 valid_vtable: false,
-                notes: "LV2 latency port values are not read until Phase 3".into(),
+                notes: "LV2 latency port values are not read until a later step".into(),
             });
         }
 
@@ -181,12 +231,11 @@ impl PluginInstance for Lv2PluginInstance {
         text.trim().parse::<f64>().ok()
     }
 
-    fn activate(
-        &mut self,
-        _sample_rate: f64,
-        _min_frames: u32,
-        _max_frames: u32,
-    ) -> HostResult<()> {
+    fn activate(&mut self, sample_rate: f64, _min_frames: u32, max_frames: u32) -> HostResult<()> {
+        if self.activated {
+            return Ok(());
+        }
+
         let unsupported = self.plugin.unsupported_required_features();
         if !unsupported.is_empty() {
             return Err(HostError::Unsupported(format!(
@@ -194,22 +243,111 @@ impl PluginInstance for Lv2PluginInstance {
                 unsupported.join(", ")
             )));
         }
-        Err(HostError::Unsupported(
-            "LV2 audio processing is not implemented until Phase 3".into(),
-        ))
+        if self.plugin.ports.iter().any(|port| port.is_atom) {
+            return Err(HostError::Unsupported(
+                "LV2 atom/event ports are not supported until a later step".into(),
+            ));
+        }
+
+        if self.live.is_none() || self.sample_rate != sample_rate {
+            self.live = None;
+            self.live = Some(crate::discovery::system_discovery().instantiate(
+                &self.bundle_dir,
+                &self.plugin.uri,
+                sample_rate,
+            )?);
+            self.sample_rate = sample_rate;
+        }
+
+        let live = self
+            .live
+            .as_ref()
+            .ok_or_else(|| HostError::InitError("LV2 instance was not created".into()))?;
+        live.activate()?;
+
+        self.max_frames = (max_frames as usize).max(256);
+        self.control_values.clone_from(&self.control_defaults);
+        self.cv_buffers = vec![vec![0.0f32; self.max_frames]; self.cv_ports.len()];
+        self.silence = vec![0.0f32; self.max_frames];
+        self.activated = true;
+        Ok(())
     }
 
-    fn deactivate(&mut self) {}
+    fn deactivate(&mut self) {
+        if !self.activated {
+            return;
+        }
+        if let Some(live) = &self.live {
+            let _ = live.deactivate();
+        }
+        self.activated = false;
+    }
+
+    fn start_processing(&mut self) -> HostResult<()> {
+        if !self.activated {
+            return Err(HostError::ProcessError(
+                "Cannot start processing a deactivated LV2 plugin".into(),
+            ));
+        }
+        Ok(())
+    }
 
     fn process(
         &mut self,
-        _buffers: &mut hph_core::AudioProcessBuffers<'_>,
-        _in_events: &[ProcessEvent],
+        buffers: &mut hph_core::AudioProcessBuffers<'_>,
+        in_events: &[ProcessEvent],
         _out_events: &mut Vec<ProcessEvent>,
     ) -> HostResult<ProcessStatus> {
-        Err(HostError::Unsupported(
-            "LV2 audio processing is not implemented until Phase 3".into(),
-        ))
+        if !self.activated {
+            return Err(HostError::ProcessError(
+                "Cannot process a deactivated LV2 plugin".into(),
+            ));
+        }
+        if !in_events.is_empty() {
+            return Err(HostError::Unsupported(
+                "LV2 events and parameter automation are not supported until a later step".into(),
+            ));
+        }
+
+        let frames = buffers.num_frames;
+        if frames > self.max_frames {
+            return Err(HostError::ProcessError(format!(
+                "Block size {frames} exceeds activated LV2 maximum of {}",
+                self.max_frames
+            )));
+        }
+
+        let live = self
+            .live
+            .as_ref()
+            .ok_or_else(|| HostError::ProcessError("LV2 instance was not created".into()))?;
+
+        for (slot, &index) in self.audio_inputs.iter().enumerate() {
+            let ptr = buffers.inputs.get(slot).map_or_else(
+                || self.silence.as_mut_ptr(),
+                |slice| slice.as_ptr() as *mut f32,
+            ) as *mut c_void;
+            unsafe { live.connect_port(index, ptr)? };
+        }
+        for (slot, &index) in self.audio_outputs.iter().enumerate() {
+            let ptr = buffers
+                .outputs
+                .get_mut(slot)
+                .map_or_else(|| self.silence.as_mut_ptr(), |slice| slice.as_mut_ptr())
+                as *mut c_void;
+            unsafe { live.connect_port(index, ptr)? };
+        }
+        for (slot, &index) in self.control_ports.iter().enumerate() {
+            let ptr = (&mut self.control_values[slot] as *mut f32) as *mut c_void;
+            unsafe { live.connect_port(index, ptr)? };
+        }
+        for (slot, &index) in self.cv_ports.iter().enumerate() {
+            let ptr = self.cv_buffers[slot].as_mut_ptr() as *mut c_void;
+            unsafe { live.connect_port(index, ptr)? };
+        }
+
+        live.run(frames as u32)?;
+        Ok(ProcessStatus::Continue)
     }
 
     fn supports_state(&self) -> bool {
@@ -293,6 +431,7 @@ mod tests {
                 features: Vec::new(),
             },
             plugin,
+            PathBuf::from("C:/fake/lv2/bundle.lv2"),
         )
     }
 
@@ -331,11 +470,40 @@ mod tests {
     }
 
     #[test]
-    fn processing_reports_unsupported_until_later_steps() {
+    fn activation_rejects_unsupported_required_features() {
         let mut inst = instance();
+        inst.plugin.required_features = vec!["http://example.org/unsupported".into()];
         assert!(matches!(
-            inst.activate(48000.0, 1, 256),
+            inst.activate(48_000.0, 1, 256),
             Err(HostError::Unsupported(_))
+        ));
+        assert!(!inst.activated);
+    }
+
+    #[test]
+    fn processing_before_activation_is_rejected() {
+        use hph_core::AudioProcessBuffers;
+
+        let mut inst = instance();
+        let input = [0.0f32; 4];
+        let mut output = [0.0f32; 4];
+        let inputs: [&[f32]; 1] = [&input];
+        let mut outputs: [&mut [f32]; 1] = [&mut output];
+        let mut buffers = AudioProcessBuffers {
+            inputs: &inputs,
+            outputs: &mut outputs,
+            num_frames: input.len(),
+            steady_time: 0,
+        };
+        let mut out_events = Vec::new();
+
+        assert!(matches!(
+            inst.process(&mut buffers, &[], &mut out_events),
+            Err(HostError::ProcessError(_))
+        ));
+        assert!(matches!(
+            inst.start_processing(),
+            Err(HostError::ProcessError(_))
         ));
     }
 }
