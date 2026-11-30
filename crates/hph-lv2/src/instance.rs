@@ -1,8 +1,8 @@
 //! `PluginInstance` implementation for LV2 plugins.
 //!
 //! Phase 3 step 4 wires live instances into the normal hph lifecycle and audio
-//! path. Step 5 applies host parameter events to LV2 control ports; events,
-//! state, and latency remain deferred to later steps.
+//! path. Step 5 applies host parameter events to LV2 control ports, and step 6
+//! reports LV2 latency-port values. Events and state remain deferred.
 
 use crate::discovery::{DiscoveredPlugin, InstantiatedPlugin};
 use crate::uri;
@@ -26,6 +26,9 @@ pub struct Lv2PluginInstance {
     audio_outputs: Vec<u32>,
     control_ports: Vec<u32>,
     control_values: Vec<f32>,
+    latency_port: Option<u32>,
+    latency_value: f32,
+    latency: Option<u32>,
     cv_ports: Vec<u32>,
     cv_buffers: Vec<Vec<f32>>,
     silence: Vec<f32>,
@@ -38,10 +41,11 @@ impl Lv2PluginInstance {
         bundle_dir: PathBuf,
     ) -> Self {
         let (audio_inputs, audio_outputs) = InstantiatedPlugin::audio_port_indices(&plugin.ports);
+        let latency_port = plugin.latency_port_index;
         let mut control_ports: Vec<(u32, f32)> = plugin
             .ports
             .iter()
-            .filter(|port| port.is_control && !port.is_cv)
+            .filter(|port| port.is_control && !port.is_cv && Some(port.index) != latency_port)
             .map(|port| (port.index, port.default.unwrap_or(0.0) as f32))
             .collect();
         control_ports.sort_unstable_by_key(|(index, _)| *index);
@@ -67,6 +71,9 @@ impl Lv2PluginInstance {
             audio_outputs,
             control_ports: control_ports.into_iter().map(|(index, _)| index).collect(),
             control_values,
+            latency_port,
+            latency_value: 0.0,
+            latency: latency_port.map(|_| 0),
             cv_ports,
             cv_buffers: Vec::new(),
             silence: Vec::new(),
@@ -174,12 +181,12 @@ impl PluginContractChecks for Lv2PluginInstance {
             });
         }
 
-        if self.plugin.has_latency_port {
+        if self.plugin.latency_port_index.is_some() {
             out.push(ExtensionProbeResult {
                 name: "latency-reporting".into(),
-                supported: false,
-                valid_vtable: false,
-                notes: "LV2 latency port values are not read until a later step".into(),
+                supported: true,
+                valid_vtable: true,
+                notes: String::new(),
             });
         }
 
@@ -229,10 +236,9 @@ impl PluginInstance for Lv2PluginInstance {
     }
 
     fn params(&self) -> Vec<ParamInfo> {
-        self.plugin
-            .ports
+        self.control_ports
             .iter()
-            .filter(|port| port.is_control && !port.is_cv)
+            .filter_map(|&id| self.control_port(id))
             .map(|port| ParamInfo {
                 id: port.index,
                 index: port.index,
@@ -324,6 +330,8 @@ impl PluginInstance for Lv2PluginInstance {
         self.max_frames = (max_frames as usize).max(256);
         // Control values are deliberately kept across activation so values
         // flushed before activate() are still connected to the live instance.
+        self.latency_value = 0.0;
+        self.latency = self.latency_port.map(|_| 0);
         self.cv_buffers = vec![vec![0.0f32; self.max_frames]; self.cv_ports.len()];
         self.silence = vec![0.0f32; self.max_frames];
         self.activated = true;
@@ -394,17 +402,28 @@ impl PluginInstance for Lv2PluginInstance {
             let ptr = (&mut self.control_values[slot] as *mut f32) as *mut c_void;
             unsafe { live.connect_port(index, ptr)? };
         }
+        if let Some(index) = self.latency_port {
+            let ptr = (&mut self.latency_value as *mut f32) as *mut c_void;
+            unsafe { live.connect_port(index, ptr)? };
+        }
         for (slot, &index) in self.cv_ports.iter().enumerate() {
             let ptr = self.cv_buffers[slot].as_mut_ptr() as *mut c_void;
             unsafe { live.connect_port(index, ptr)? };
         }
 
         live.run(frames as u32)?;
+        if self.latency_port.is_some() {
+            self.latency = Some(self.latency_value.round().max(0.0) as u32);
+        }
         Ok(ProcessStatus::Continue)
     }
 
     fn supports_state(&self) -> bool {
         false
+    }
+
+    fn latency_samples(&self) -> Option<u32> {
+        self.latency
     }
 }
 
@@ -415,7 +434,11 @@ mod tests {
     use hph_core::PluginDescriptorInfo;
 
     fn instance() -> Lv2PluginInstance {
-        let ports = vec![
+        instance_with_latency(None)
+    }
+
+    fn instance_with_latency(latency_port_index: Option<u32>) -> Lv2PluginInstance {
+        let mut ports = vec![
             DiscoveredPort {
                 index: 0,
                 symbol: "in".into(),
@@ -459,6 +482,22 @@ mod tests {
                 max: Some(1.0),
             },
         ];
+        if let Some(index) = latency_port_index {
+            ports.push(DiscoveredPort {
+                index,
+                symbol: "latency".into(),
+                name: "Latency".into(),
+                is_input: false,
+                is_audio: false,
+                is_control: true,
+                is_cv: false,
+                is_atom: false,
+                supports_midi: false,
+                default: None,
+                min: None,
+                max: None,
+            });
+        }
         let plugin = DiscoveredPlugin {
             uri: "http://example.org/plugin".into(),
             name: "Plugin".into(),
@@ -467,7 +506,7 @@ mod tests {
             description: String::new(),
             required_features: Vec::new(),
             optional_features: Vec::new(),
-            has_latency_port: false,
+            latency_port_index,
             ports,
         };
         Lv2PluginInstance::new(
@@ -541,6 +580,22 @@ mod tests {
             .flush_params(&[param_event(2, -1.0)], &mut out_events)
             .is_ok());
         assert_eq!(inst.get_param_value(2), Some(0.0));
+    }
+
+    #[test]
+    fn latency_port_is_reported_but_not_exposed_as_a_param() {
+        let inst = instance_with_latency(Some(3));
+
+        let params = inst.params();
+        assert_eq!(params.len(), 1);
+        assert_eq!(params[0].id, 2);
+        assert_eq!(inst.get_param_value(3), None);
+        assert_eq!(inst.latency_samples(), Some(0));
+
+        let probes = inst.probe_extensions();
+        assert!(probes.iter().any(|probe| {
+            probe.name == "latency-reporting" && probe.supported && probe.valid_vtable
+        }));
     }
 
     #[test]

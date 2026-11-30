@@ -307,6 +307,12 @@ unsafe fn describe_plugin(
         }
     }
 
+    let latency_port_index = if lilv_plugin_has_latency(plugin) {
+        Some(lilv_plugin_get_latency_port_index(plugin))
+    } else {
+        None
+    };
+
     Ok(DiscoveredPlugin {
         uri: node_string(lilv_plugin_get_uri(plugin)),
         name: node_string(name_node.as_ptr()),
@@ -315,7 +321,7 @@ unsafe fn describe_plugin(
         description: first_value_string(plugin, &description_pred).unwrap_or_default(),
         required_features: collection_strings(&required),
         optional_features: collection_strings(&optional),
-        has_latency_port: lilv_plugin_has_latency(plugin),
+        latency_port_index,
         ports,
     })
 }

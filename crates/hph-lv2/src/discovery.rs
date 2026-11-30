@@ -47,7 +47,7 @@ pub(crate) struct DiscoveredPlugin {
     pub description: String,
     pub required_features: Vec<String>,
     pub optional_features: Vec<String>,
-    pub has_latency_port: bool,
+    pub latency_port_index: Option<u32>,
     pub ports: Vec<DiscoveredPort>,
 }
 
@@ -280,7 +280,7 @@ mod tests {
             description: String::new(),
             required_features: required.iter().map(|s| (*s).to_string()).collect(),
             optional_features: optional.iter().map(|s| (*s).to_string()).collect(),
-            has_latency_port: false,
+            latency_port_index: None,
             ports: Vec::new(),
         }
     }
@@ -514,6 +514,13 @@ mod tests {
                      \x20       lv2:minimum 0.0 ;\n\
                      \x20       lv2:maximum 1.0\n\
                      \x20   ] ;\n\
+                     \x20   lv2:port [\n\
+                     \x20       a lv2:OutputPort , lv2:ControlPort ;\n\
+                     \x20       lv2:index 3 ;\n\
+                     \x20       lv2:symbol \"latency\" ;\n\
+                     \x20       lv2:name \"Latency\" ;\n\
+                     \x20       lv2:designation lv2:latency\n\
+                     \x20   ] ;\n\
                      \x20   lv2:binary <{binary_uri}> .\n"
                 ),
             )?;
@@ -542,6 +549,7 @@ mod tests {
             let (inputs, outputs) = InstantiatedPlugin::audio_port_indices(&plugin.ports);
             assert_eq!(inputs, vec![0]);
             assert_eq!(outputs, vec![1]);
+            assert_eq!(plugin.latency_port_index, Some(3));
             let control = plugin
                 .ports
                 .iter()
@@ -639,6 +647,7 @@ mod tests {
             let bundle = crate::bundle::Lv2Bundle::load_with(system_discovery(), &dir)?;
             let mut instance = bundle.create_instance(Some(PLUGIN_URI))?;
             assert_eq!(instance.get_param_value(2), Some(0.5));
+            assert_eq!(instance.latency_samples(), Some(0));
 
             let mut out_events = Vec::new();
             instance.flush_params(&[gain_event(0.25)], &mut out_events)?;
@@ -663,6 +672,7 @@ mod tests {
                 instance.process(&mut buffers, &[], &mut out_events)?;
             }
             assert_eq!(output, vec![0.5f32; input.len()]);
+            assert_eq!(instance.latency_samples(), Some(64));
 
             output.fill(0.0);
             {
@@ -678,6 +688,7 @@ mod tests {
             }
             assert_eq!(instance.get_param_value(2), Some(0.75));
             assert_eq!(output, vec![1.5f32; input.len()]);
+            assert_eq!(instance.latency_samples(), Some(64));
 
             instance.stop_processing();
             instance.deactivate();

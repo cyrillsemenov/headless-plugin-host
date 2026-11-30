@@ -199,7 +199,7 @@ mod tests {
             description: "Fake discovery result".into(),
             required_features: required.iter().map(|s| (*s).to_string()).collect(),
             optional_features: vec!["http://example.org/optional".into()],
-            has_latency_port: false,
+            latency_port_index: None,
             ports: vec![DiscoveredPort {
                 index: 0,
                 symbol: "gain".into(),

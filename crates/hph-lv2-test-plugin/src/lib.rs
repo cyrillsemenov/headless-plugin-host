@@ -1,9 +1,10 @@
 //! Minimal native LV2 plugin used by `hph-lv2` live-instance tests.
 //!
 //! It checks the URID feature ABI, then exposes one audio input, one audio
-//! output, and one gain control port. `run()` multiplies input samples by the
-//! connected control value so host parameter routing can be verified with real
-//! `lilv`. Events, state, and latency remain out of scope.
+//! output, one gain control port, and one latency control port. `run()`
+//! multiplies input samples by the connected control value and reports a fixed
+//! latency so host parameter and latency routing can be verified with real
+//! `lilv`. Events and state remain out of scope.
 
 use hph_lv2_sys::{Lv2Descriptor, Lv2Feature, Lv2Handle, Lv2UridMap, Lv2UridUnmap};
 use std::ffi::{c_char, c_void, CStr};
@@ -13,11 +14,13 @@ const MAP_URI: &[u8] = b"http://lv2plug.in/ns/ext/urid#map\0";
 const UNMAP_URI: &[u8] = b"http://lv2plug.in/ns/ext/urid#unmap\0";
 const PROBE_URI: &[u8] = b"http://hph.example.org/lv2/urid#probe\0";
 const DEFAULT_GAIN: f32 = 0.5;
+const LATENCY_FRAMES: f32 = 64.0;
 
 struct PluginState {
     input: *mut f32,
     output: *mut f32,
     gain: *mut f32,
+    latency: *mut f32,
     activated: bool,
 }
 
@@ -115,6 +118,7 @@ unsafe extern "C" fn instantiate(
         input: std::ptr::null_mut(),
         output: std::ptr::null_mut(),
         gain: std::ptr::null_mut(),
+        latency: std::ptr::null_mut(),
         activated: false,
     })) as Lv2Handle
 }
@@ -131,6 +135,7 @@ unsafe extern "C" fn connect_port(handle: Lv2Handle, port: u32, data: *mut c_voi
         0 => state.input = data as *mut f32,
         1 => state.output = data as *mut f32,
         2 => state.gain = data as *mut f32,
+        3 => state.latency = data as *mut f32,
         _ => {}
     }
 }
@@ -146,7 +151,8 @@ unsafe extern "C" fn activate(handle: Lv2Handle) {
 /// # Safety
 /// `handle` must be an activated handle returned by `instantiate`, with both
 /// audio ports connected to buffers of at least `sample_count` frames. If no
-/// gain control port is connected, `DEFAULT_GAIN` is used.
+/// gain control port is connected, `DEFAULT_GAIN` is used. When a latency
+/// control port is connected, `LATENCY_FRAMES` is written to it.
 unsafe extern "C" fn run(handle: Lv2Handle, sample_count: u32) {
     if handle.is_null() {
         return;
@@ -161,6 +167,9 @@ unsafe extern "C" fn run(handle: Lv2Handle, sample_count: u32) {
     } else {
         *state.gain
     };
+    if !state.latency.is_null() {
+        *state.latency = LATENCY_FRAMES;
+    }
     let input = std::slice::from_raw_parts(state.input, sample_count as usize);
     let output = std::slice::from_raw_parts_mut(state.output, sample_count as usize);
     for (dst, src) in output.iter_mut().zip(input) {
