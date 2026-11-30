@@ -7,8 +7,8 @@ permissions:
   contents: read
 
 jobs:
-  lv2-discovery:
-    name: LV2 discovery (${{ matrix.os }})
+  lv2-backend:
+    name: LV2 backend (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -61,7 +61,7 @@ jobs:
       - name: Clippy with LV2 enabled
         run: cargo clippy --workspace --all-targets --features hph-cli/lv2 -- -D warnings
 
-      - name: Test LV2 discovery
+      - name: Test LV2 backend and CLI render
         run: cargo test --workspace --features hph-cli/lv2
 
       - name: CLI LV2 inspect smoke test

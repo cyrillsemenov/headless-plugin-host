@@ -1,0 +1,168 @@
+//! Real-`lilv` integration tests for the phase 3 LV2 instance path.
+//!
+//! These tests require the `system-lilv` feature and a native `lilv` library.
+//! They exercise the public `Lv2Bundle`/`PluginInstance` API rather than LV2
+//! internals, so the same coverage applies to `hph` CLI usage.
+
+#![cfg(all(
+    feature = "system-lilv",
+    any(target_os = "linux", target_os = "macos", target_os = "windows")
+))]
+
+mod support;
+
+use hph_core::{AudioProcessBuffers, HostError, PluginBundle, ProcessEvent, ProcessStatus};
+use hph_lv2::Lv2Bundle;
+use support::{temp_bundle, PLUGIN_URI};
+
+fn gain_event(value: f64) -> ProcessEvent {
+    ProcessEvent::ParamValue {
+        sample_offset: 0,
+        param_id: 2,
+        note_id: -1,
+        port_index: -1,
+        channel: -1,
+        key: -1,
+        value,
+    }
+}
+
+#[test]
+fn lv2_bundle_reports_ports_params_and_latency_probe() -> Result<(), Box<dyn std::error::Error>> {
+    let bundle_dir = temp_bundle(None)?;
+    let bundle = Lv2Bundle::load(&bundle_dir.dir)?;
+    let descriptors = bundle.descriptors();
+
+    assert_eq!(descriptors.len(), 1);
+    assert_eq!(descriptors[0].id, PLUGIN_URI);
+    assert_eq!(descriptors[0].name, "Phase 3 Live Instance Test");
+
+    let instance = bundle.create_instance(Some(PLUGIN_URI))?;
+    let audio_ports = instance.audio_ports();
+    assert_eq!(audio_ports.len(), 2);
+    assert_eq!(audio_ports[0].index, 0);
+    assert_eq!(audio_ports[1].index, 1);
+
+    let params = instance.params();
+    assert_eq!(params.len(), 1);
+    assert_eq!(params[0].id, 2);
+    assert_eq!(params[0].default_value, 0.5);
+    assert!(params[0].flags.is_automatable);
+    assert_eq!(instance.get_param_value(2), Some(0.5));
+    assert_eq!(instance.get_param_value(3), None);
+    assert_eq!(instance.latency_samples(), Some(0));
+
+    let probes = instance.probe_extensions();
+    assert!(probes.iter().any(|probe| {
+        probe.name == "latency-reporting" && probe.supported && probe.valid_vtable
+    }));
+
+    Ok(())
+}
+
+#[test]
+fn lv2_instance_processes_audio_and_reports_latency() -> Result<(), Box<dyn std::error::Error>> {
+    let bundle_dir = temp_bundle(None)?;
+    let bundle = Lv2Bundle::load(&bundle_dir.dir)?;
+    let mut instance = bundle.create_instance(Some(PLUGIN_URI))?;
+
+    assert_eq!(instance.latency_samples(), Some(0));
+
+    let input: Vec<f32> = (0..64).map(|value| value as f32 * 0.25).collect();
+    let mut output = vec![0.0f32; input.len()];
+    let status = {
+        let inputs: [&[f32]; 1] = [&input];
+        let mut outputs: [&mut [f32]; 1] = [&mut output];
+        let mut buffers = AudioProcessBuffers {
+            inputs: &inputs,
+            outputs: &mut outputs,
+            num_frames: input.len(),
+            steady_time: 0,
+        };
+        let mut out_events = Vec::new();
+
+        instance.activate(48_000.0, 1, 512)?;
+        instance.start_processing()?;
+        instance.process(&mut buffers, &[], &mut out_events)?
+    };
+
+    assert_eq!(status, ProcessStatus::Continue);
+    let expected: Vec<f32> = input.iter().map(|value| value * 0.5).collect();
+    assert_eq!(output, expected);
+    assert_eq!(instance.latency_samples(), Some(64));
+
+    instance.stop_processing();
+    instance.deactivate();
+
+    Ok(())
+}
+
+#[test]
+fn lv2_flush_and_process_param_events_change_output() -> Result<(), Box<dyn std::error::Error>> {
+    let bundle_dir = temp_bundle(None)?;
+    let bundle = Lv2Bundle::load(&bundle_dir.dir)?;
+    let mut instance = bundle.create_instance(Some(PLUGIN_URI))?;
+    let mut out_events = Vec::new();
+
+    assert_eq!(instance.get_param_value(2), Some(0.5));
+    instance.flush_params(&[gain_event(0.25)], &mut out_events)?;
+    assert_eq!(instance.get_param_value(2), Some(0.25));
+
+    instance.activate(48_000.0, 1, 512)?;
+    instance.start_processing()?;
+    assert_eq!(instance.get_param_value(2), Some(0.25));
+
+    let input = vec![2.0f32; 64];
+    let mut output = vec![0.0f32; input.len()];
+
+    {
+        let inputs: [&[f32]; 1] = [&input];
+        let mut outputs: [&mut [f32]; 1] = [&mut output];
+        let mut buffers = AudioProcessBuffers {
+            inputs: &inputs,
+            outputs: &mut outputs,
+            num_frames: input.len(),
+            steady_time: 0,
+        };
+        instance.process(&mut buffers, &[], &mut out_events)?;
+    }
+    assert_eq!(output, vec![0.5f32; input.len()]);
+    assert_eq!(instance.latency_samples(), Some(64));
+
+    output.fill(0.0);
+    {
+        let inputs: [&[f32]; 1] = [&input];
+        let mut outputs: [&mut [f32]; 1] = [&mut output];
+        let mut buffers = AudioProcessBuffers {
+            inputs: &inputs,
+            outputs: &mut outputs,
+            num_frames: input.len(),
+            steady_time: 64,
+        };
+        instance.process(&mut buffers, &[gain_event(0.75)], &mut out_events)?;
+    }
+    assert_eq!(instance.get_param_value(2), Some(0.75));
+    assert_eq!(output, vec![1.5f32; input.len()]);
+    assert_eq!(instance.latency_samples(), Some(64));
+
+    instance.stop_processing();
+    instance.deactivate();
+
+    Ok(())
+}
+
+#[test]
+fn lv2_unsupported_required_feature_is_rejected() -> Result<(), Box<dyn std::error::Error>> {
+    let bundle_dir = temp_bundle(Some("http://hph.example.org/lv2/features#unsupported"))?;
+    let bundle = Lv2Bundle::load(&bundle_dir.dir)?;
+    let mut instance = bundle.create_instance(Some(PLUGIN_URI))?;
+
+    match instance.activate(48_000.0, 1, 512) {
+        Err(HostError::Unsupported(_)) => {}
+        other => {
+            return Err(format!("expected Unsupported activation error, got {other:?}").into());
+        }
+    }
+
+    Ok(())
+}

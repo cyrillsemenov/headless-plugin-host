@@ -34,6 +34,7 @@ hph-au.workspace = true
 
 [dev-dependencies]
 hph-mock-plugin = { path = "../hph-mock-plugin" }
+hph-lv2-test-plugin = { path = "../hph-lv2-test-plugin" }
 
 [lints]
 workspace = true

@@ -318,6 +318,7 @@ dependencies = [
  "hph-dsp",
  "hph-gui",
  "hph-lv2",
+ "hph-lv2-test-plugin",
  "hph-manifest",
  "hph-mcp",
  "hph-mock-plugin",
@@ -384,6 +385,7 @@ version = "0.1.0"
 dependencies = [
  "hph-core",
  "hph-lv2-sys",
+ "hph-lv2-test-plugin",
 ]
 
 [[package]]

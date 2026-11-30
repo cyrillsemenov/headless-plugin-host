@@ -12,5 +12,8 @@ system-lilv = ["hph-lv2-sys/system-lilv"]
 hph-core.workspace = true
 hph-lv2-sys.workspace = true
 
+[dev-dependencies]
+hph-lv2-test-plugin = { path = "../hph-lv2-test-plugin" }
+
 [lints]
 workspace = true

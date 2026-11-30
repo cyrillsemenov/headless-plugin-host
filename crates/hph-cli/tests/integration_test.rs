@@ -218,3 +218,69 @@ fn hph_inspect_reports_lv2_as_unsupported_without_system_lilv() {
         "Expected explicit unsupported error, got: {stderr}"
     );
 }
+
+#[cfg(all(
+    feature = "lv2",
+    any(target_os = "linux", target_os = "macos", target_os = "windows")
+))]
+#[path = "../../hph-lv2/tests/support/mod.rs"]
+mod lv2_support;
+
+#[cfg(all(
+    feature = "lv2",
+    any(target_os = "linux", target_os = "macos", target_os = "windows")
+))]
+#[test]
+fn hph_render_applies_lv2_param_event() {
+    let bundle = match lv2_support::temp_bundle(None) {
+        Ok(bundle) => bundle,
+        Err(err) => panic!("failed to create LV2 test bundle: {err}"),
+    };
+
+    let output = match std::process::Command::new(env!("CARGO_BIN_EXE_hph"))
+        .arg("render")
+        .arg(&bundle.dir)
+        .arg("--id")
+        .arg(lv2_support::PLUGIN_URI)
+        .arg("--param")
+        .arg("2=0.75")
+        .arg("--amp")
+        .arg("1.0")
+        .arg("--duration")
+        .arg("0.05")
+        .arg("--json")
+        .output()
+    {
+        Ok(output) => output,
+        Err(err) => panic!("failed to run hph render: {err}"),
+    };
+
+    assert!(
+        output.status.success(),
+        "hph render failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let report: serde_json::Value = match serde_json::from_str(&stdout) {
+        Ok(report) => report,
+        Err(err) => panic!("hph render emitted invalid JSON: {err}\n{stdout}"),
+    };
+    let peak = report
+        .get("channels")
+        .and_then(|channels| channels.get(0))
+        .and_then(|channel| channel.get("sample_peak_linear"))
+        .and_then(serde_json::Value::as_f64)
+        .unwrap_or_else(|| panic!("missing sample_peak_linear in render JSON: {stdout}"));
+    assert!(
+        (peak - 0.75).abs() < 1e-6,
+        "unexpected render peak {peak}: {stdout}"
+    );
+
+    let alloc_calls = report
+        .get("rt_allocs")
+        .and_then(|stats| stats.get("alloc_calls"))
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or_else(|| panic!("missing rt_allocs.alloc_calls in render JSON: {stdout}"));
+    assert_eq!(alloc_calls, 0, "unexpected RT allocations: {stdout}");
+}

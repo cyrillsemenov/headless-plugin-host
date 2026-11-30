@@ -1,8 +1,8 @@
 //! LV2 backend for `hph`.
 //!
 //! Phase 2 implements discovery and descriptor/port reporting via `lilv`.
-//! Phase 3 adds live instances and host features; audio processing and state
-//! remain explicitly unsupported until later steps.
+//! Phase 3 adds live instances, host features, audio/control-port processing,
+//! and latency reporting. Events and state remain deferred.
 
 pub mod bundle;
 pub(crate) mod discovery;
