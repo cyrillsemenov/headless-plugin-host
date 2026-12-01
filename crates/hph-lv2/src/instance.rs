@@ -1,8 +1,9 @@
 //! `PluginInstance` implementation for LV2 plugins.
 //!
 //! Phase 3 step 4 wires live instances into the normal hph lifecycle and audio
-//! path. Step 5 applies host parameter events to LV2 control ports, and step 6
-//! reports LV2 latency-port values. Events and state remain deferred.
+//! path. Step 5 applies host parameter events to LV2 control ports, step 6
+//! reports LV2 latency-port values, and phase 4 adds state save/restore.
+//! Atom/event ports remain deferred to phase 5.
 
 use crate::discovery::{DiscoveredPlugin, InstantiatedPlugin};
 use crate::uri;
@@ -419,7 +420,32 @@ impl PluginInstance for Lv2PluginInstance {
     }
 
     fn supports_state(&self) -> bool {
-        false
+        self.live
+            .as_ref()
+            .and_then(|live| live.state_interface().ok().flatten())
+            .is_some_and(|interface| interface.save.is_some() && interface.restore.is_some())
+    }
+
+    fn save_state(&self) -> HostResult<Vec<u8>> {
+        let live = self.live.as_ref().ok_or_else(|| {
+            HostError::StateError("LV2 state can only be saved after activate()".into())
+        })?;
+        let interface = live
+            .state_interface()?
+            .ok_or_else(|| HostError::StateError("LV2 plugin has no state interface".into()))?;
+        let handle = live.handle()?;
+        crate::state::save(interface, handle, live.features())
+    }
+
+    fn load_state(&mut self, data: &[u8]) -> HostResult<()> {
+        let live = self.live.as_ref().ok_or_else(|| {
+            HostError::StateError("LV2 state can only be loaded after activate()".into())
+        })?;
+        let interface = live
+            .state_interface()?
+            .ok_or_else(|| HostError::StateError("LV2 plugin has no state interface".into()))?;
+        let handle = live.handle()?;
+        crate::state::restore(interface, handle, live.features(), data)
     }
 
     fn latency_samples(&self) -> Option<u32> {
@@ -649,6 +675,18 @@ mod tests {
             Err(HostError::Unsupported(_))
         ));
         assert!(!inst.activated);
+    }
+
+    #[test]
+    fn state_requires_an_activated_instance() {
+        let mut inst = instance();
+
+        assert!(!inst.supports_state());
+        assert!(matches!(inst.save_state(), Err(HostError::StateError(_))));
+        assert!(matches!(
+            inst.load_state(&[]),
+            Err(HostError::StateError(_))
+        ));
     }
 
     #[test]

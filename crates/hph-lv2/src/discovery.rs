@@ -96,7 +96,7 @@ pub(crate) struct LilvWorldHandle;
 pub(crate) struct InstantiatedPlugin {
     pub(crate) instance: *mut LilvInstance,
     _world: LilvWorldHandle,
-    _features: crate::features::HostFeatures,
+    features: crate::features::HostFeatures,
 }
 
 impl std::fmt::Debug for InstantiatedPlugin {
@@ -141,8 +141,18 @@ impl InstantiatedPlugin {
         Self {
             instance,
             _world: world,
-            _features: features,
+            features,
         }
+    }
+
+    /// The plugin instance handle passed to LV2 callbacks.
+    pub(crate) fn handle(&self) -> HostResult<Lv2Handle> {
+        self.instance_parts().map(|(_, handle)| handle)
+    }
+
+    /// Host features owned by this instance.
+    pub(crate) fn features(&self) -> &crate::features::HostFeatures {
+        &self.features
     }
 
     /// Audio port indices ordered as hph should map its planar buffers.

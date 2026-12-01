@@ -2,7 +2,8 @@
 //!
 //! Phase 2 implements discovery and descriptor/port reporting via `lilv`.
 //! Phase 3 adds live instances, host features, audio/control-port processing,
-//! and latency reporting. Events and state remain deferred.
+//! and latency reporting. Phase 4 adds state save/restore; atom/event ports
+//! remain deferred.
 
 pub mod bundle;
 pub(crate) mod discovery;
@@ -15,6 +16,7 @@ pub(crate) mod discovery;
 )]
 pub(crate) mod features;
 pub mod instance;
+pub(crate) mod state;
 pub mod uri;
 
 pub use bundle::Lv2Bundle;

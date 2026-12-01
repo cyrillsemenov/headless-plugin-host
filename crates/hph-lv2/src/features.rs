@@ -38,6 +38,34 @@ impl UridStore {
             }),
         }
     }
+
+    fn map(&self, uri: &str) -> HostResult<Lv2Urid> {
+        let canonical = CString::new(uri)
+            .map_err(|e| HostError::InitError(format!("Invalid URID URI '{uri}': {e}")))?;
+        let mut data = self
+            .data
+            .lock()
+            .map_err(|_| HostError::InitError("URID map lock is poisoned".into()))?;
+        if let Some(urid) = data.by_uri.get(uri) {
+            return Ok(*urid);
+        }
+
+        let urid = data.next;
+        data.next = data.next.wrapping_add(1);
+        if data.next == 0 {
+            data.next = 1;
+        }
+        data.by_uri.insert(uri.to_owned(), urid);
+        data.by_id.insert(urid, canonical);
+        Ok(urid)
+    }
+
+    fn unmap(&self, urid: Lv2Urid) -> Option<String> {
+        let data = self.data.lock().ok()?;
+        data.by_id
+            .get(&urid)
+            .map(|uri| uri.to_string_lossy().into_owned())
+    }
 }
 
 static NEXT_STATE_DIR: AtomicU64 = AtomicU64::new(0);
@@ -71,6 +99,13 @@ impl StatePathStore {
 
     fn ensure_root(&self) -> Option<PathBuf> {
         let root = self.root_path()?;
+        std::fs::create_dir_all(&root).ok()?;
+        Some(root)
+    }
+
+    fn reset(&self) -> Option<PathBuf> {
+        let root = self.root_path()?;
+        let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).ok()?;
         Some(root)
     }
@@ -244,31 +279,10 @@ unsafe extern "C" fn map_uri_cb(handle: *mut c_void, uri: *const c_char) -> Lv2U
     }
 
     let store = &*(handle as *const UridStore);
-    let uri = match CStr::from_ptr(uri).to_str() {
-        Ok(uri) => uri.to_owned(),
-        Err(_) => return 0,
-    };
-    let canonical = match CString::new(uri.as_str()) {
-        Ok(canonical) => canonical,
-        Err(_) => return 0,
-    };
-
-    let mut data = match store.data.lock() {
-        Ok(data) => data,
-        Err(_) => return 0,
-    };
-    if let Some(urid) = data.by_uri.get(&uri) {
-        return *urid;
+    match CStr::from_ptr(uri).to_str() {
+        Ok(uri) => store.map(uri).unwrap_or(0),
+        Err(_) => 0,
     }
-
-    let urid = data.next;
-    data.next = data.next.wrapping_add(1);
-    if data.next == 0 {
-        data.next = 1;
-    }
-    data.by_uri.insert(uri, urid);
-    data.by_id.insert(urid, canonical);
-    urid
 }
 
 unsafe extern "C" fn unmap_uri_cb(handle: *mut c_void, urid: Lv2Urid) -> *const c_char {
@@ -435,6 +449,38 @@ impl HostFeatures {
             &self.data.state_free_path_feature as *const Lv2Feature,
             std::ptr::null(),
         ]
+    }
+
+    /// Map a URI to the URID used for this instance's state properties.
+    pub(crate) fn urid_map(&self, uri: &str) -> HostResult<Lv2Urid> {
+        self.data.store.map(uri)
+    }
+
+    /// Resolve a URID stored by the plugin back to its URI.
+    pub(crate) fn urid_unmap(&self, urid: Lv2Urid) -> Option<String> {
+        self.data.store.unmap(urid)
+    }
+
+    /// Root of the private directory used for state files created by
+    /// `state#makePath`. The directory is created lazily by `makePath`.
+    pub(crate) fn state_root(&self) -> Option<PathBuf> {
+        self.data.state_paths.root_path()
+    }
+
+    /// Clear and recreate the state directory before restoring a state blob.
+    pub(crate) fn reset_state_root(&self) -> Option<PathBuf> {
+        self.data.state_paths.reset()
+    }
+
+    /// Convert an absolute path inside the state directory to a portable
+    /// relative path. Paths outside the directory are left unchanged.
+    pub(crate) fn abstract_state_path(&self, path: &Path) -> Option<String> {
+        self.data.state_paths.abstract_path(path)
+    }
+
+    /// Resolve an abstract state path against this instance's state directory.
+    pub(crate) fn absolute_state_path(&self, path: &Path) -> Option<PathBuf> {
+        self.data.state_paths.absolute_path(path)
     }
 }
 
