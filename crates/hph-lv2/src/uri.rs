@@ -18,6 +18,9 @@ pub const LV2_URID_MAP: &str = "http://lv2plug.in/ns/ext/urid#map";
 pub const LV2_URID_UNMAP: &str = "http://lv2plug.in/ns/ext/urid#unmap";
 pub const LV2_STATE_NS: &str = "http://lv2plug.in/ns/ext/state#";
 pub const LV2_STATE_INTERFACE: &str = "http://lv2plug.in/ns/ext/state#interface";
+pub const LV2_STATE_MAP_PATH: &str = "http://lv2plug.in/ns/ext/state#mapPath";
+pub const LV2_STATE_MAKE_PATH: &str = "http://lv2plug.in/ns/ext/state#makePath";
+pub const LV2_STATE_FREE_PATH: &str = "http://lv2plug.in/ns/ext/state#freePath";
 pub const LV2_OPTIONAL_FEATURE: &str = "http://lv2plug.in/ns/lv2core#optionalFeature";
 pub const LV2_REQUIRED_FEATURE: &str = "http://lv2plug.in/ns/lv2core#requiredFeature";
 pub const DOAP_NAME: &str = "http://usefulinc.com/ns/doap#name";
@@ -30,9 +33,16 @@ pub const LILV_OPTION_DYN_MANIFEST: &str = "http://drobilla.net/ns/lilv#dyn-mani
 
 /// LV2 features hph currently passes to plugin instantiation.
 ///
-/// Phase 3 step 2 supplies URID map/unmap. Required features not listed here
-/// are reported as unsupported rather than silently treated as available.
-pub const SUPPORTED_FEATURES: &[&str] = &[LV2_URID_MAP, LV2_URID_UNMAP];
+/// Phase 3 supplies URID map/unmap; phase 4 adds the state path features.
+/// Required features not listed here are reported as unsupported rather than
+/// silently treated as available.
+pub const SUPPORTED_FEATURES: &[&str] = &[
+    LV2_URID_MAP,
+    LV2_URID_UNMAP,
+    LV2_STATE_MAP_PATH,
+    LV2_STATE_MAKE_PATH,
+    LV2_STATE_FREE_PATH,
+];
 
 #[cfg(test)]
 mod tests {
@@ -49,8 +59,14 @@ mod tests {
         assert!(LV2_URID_MAP.starts_with(LV2_URID_NS));
         assert!(LV2_URID_UNMAP.starts_with(LV2_URID_NS));
         assert!(LV2_STATE_INTERFACE.starts_with(LV2_STATE_NS));
+        assert!(LV2_STATE_MAP_PATH.starts_with(LV2_STATE_NS));
+        assert!(LV2_STATE_MAKE_PATH.starts_with(LV2_STATE_NS));
+        assert!(LV2_STATE_FREE_PATH.starts_with(LV2_STATE_NS));
         assert!(SUPPORTED_FEATURES.contains(&LV2_URID_MAP));
         assert!(SUPPORTED_FEATURES.contains(&LV2_URID_UNMAP));
+        assert!(SUPPORTED_FEATURES.contains(&LV2_STATE_MAP_PATH));
+        assert!(SUPPORTED_FEATURES.contains(&LV2_STATE_MAKE_PATH));
+        assert!(SUPPORTED_FEATURES.contains(&LV2_STATE_FREE_PATH));
         assert!(DOAP_NAME.starts_with(DOAP_NS));
         assert!(FOAF_NAME.starts_with(FOAF_NS));
     }

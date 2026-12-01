@@ -1,13 +1,20 @@
 //! Host-provided LV2 features passed to plugin instantiation.
 //!
-//! Phase 3 step 2 supplies the core URID map/unmap ABI. Other required
-//! features remain unsupported so plugins cannot silently assume they exist.
+//! Phase 3 step 2 supplies the core URID map/unmap ABI. Phase 4 adds the
+//! state path features used by save/restore: `mapPath`, `makePath`, and
+//! `freePath`. Other required features remain unsupported so plugins cannot
+//! silently assume they exist.
 
 use crate::uri;
 use hph_core::{HostError, HostResult};
-use hph_lv2_sys::{Lv2Feature, Lv2Urid, Lv2UridMap, Lv2UridUnmap};
+use hph_lv2_sys::{
+    Lv2Feature, Lv2StateFreePath, Lv2StateFreePathHandle, Lv2StateMakePath, Lv2StateMakePathHandle,
+    Lv2StateMapPath, Lv2StateMapPathHandle, Lv2Urid, Lv2UridMap, Lv2UridUnmap,
+};
 use std::collections::HashMap;
 use std::ffi::{c_char, c_void, CStr, CString};
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
 #[derive(Default)]
@@ -30,6 +37,204 @@ impl UridStore {
                 next: 1,
             }),
         }
+    }
+}
+
+static NEXT_STATE_DIR: AtomicU64 = AtomicU64::new(0);
+
+struct StatePathStore {
+    root: Mutex<Option<PathBuf>>,
+}
+
+impl StatePathStore {
+    fn new() -> Self {
+        Self {
+            root: Mutex::new(None),
+        }
+    }
+
+    fn root_path(&self) -> Option<PathBuf> {
+        let mut root = self.root.lock().ok()?;
+        if root.is_none() {
+            let sequence = NEXT_STATE_DIR.fetch_add(1, Ordering::Relaxed);
+            let timestamp = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_nanos())
+                .unwrap_or(0);
+            *root = Some(std::env::temp_dir().join(format!(
+                "hph-lv2-state-{}-{timestamp}-{sequence}",
+                std::process::id()
+            )));
+        }
+        root.clone()
+    }
+
+    fn ensure_root(&self) -> Option<PathBuf> {
+        let root = self.root_path()?;
+        std::fs::create_dir_all(&root).ok()?;
+        Some(root)
+    }
+
+    /// Maps a path inside the instance state directory to a portable relative
+    /// path. Paths outside the directory are left absolute; `absolute_path`
+    /// maps those back unchanged.
+    fn abstract_path(&self, absolute_path: &Path) -> Option<String> {
+        let root = self.root_path()?;
+        let relative = absolute_path.strip_prefix(&root).ok()?;
+        let mut segments = Vec::new();
+        for component in relative.components() {
+            match component {
+                Component::Normal(segment) => segments.push(segment.to_str()?),
+                _ => return None,
+            }
+        }
+        if segments.is_empty() {
+            return None;
+        }
+        Some(segments.join("/"))
+    }
+
+    fn absolute_path(&self, abstract_path: &Path) -> Option<PathBuf> {
+        if abstract_path.is_absolute() {
+            return Some(abstract_path.to_path_buf());
+        }
+
+        let mut relative = PathBuf::new();
+        for component in abstract_path.components() {
+            match component {
+                Component::Normal(segment) => relative.push(segment),
+                Component::CurDir => {}
+                _ => return None,
+            }
+        }
+        if relative.as_os_str().is_empty() {
+            return None;
+        }
+        Some(self.root_path()?.join(relative))
+    }
+}
+
+impl Drop for StatePathStore {
+    fn drop(&mut self) {
+        if let Ok(root) = self.root.get_mut() {
+            if let Some(root) = root.take() {
+                let _ = std::fs::remove_dir_all(root);
+            }
+        }
+    }
+}
+
+fn duplicate_c_string(value: &str) -> *mut c_char {
+    let value = match CString::new(value) {
+        Ok(value) => value,
+        Err(_) => return std::ptr::null_mut(),
+    };
+    let bytes = value.as_bytes_with_nul();
+    let ptr = unsafe { libc::malloc(bytes.len()) } as *mut c_char;
+    if ptr.is_null() {
+        return std::ptr::null_mut();
+    }
+    unsafe {
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr as *mut u8, bytes.len());
+    }
+    ptr
+}
+
+unsafe fn callback_string(value: *const c_char) -> Option<String> {
+    if value.is_null() {
+        return None;
+    }
+    unsafe { CStr::from_ptr(value) }
+        .to_str()
+        .ok()
+        .map(str::to_owned)
+}
+
+unsafe extern "C" fn state_map_abstract_path_cb(
+    handle: Lv2StateMapPathHandle,
+    absolute_path: *const c_char,
+) -> *mut c_char {
+    if handle.is_null() {
+        return std::ptr::null_mut();
+    }
+    let Some(absolute_path) = callback_string(absolute_path) else {
+        return std::ptr::null_mut();
+    };
+
+    let store = &*(handle as *const StatePathStore);
+    let abstract_path = store
+        .abstract_path(Path::new(&absolute_path))
+        .unwrap_or(absolute_path);
+    duplicate_c_string(&abstract_path)
+}
+
+unsafe extern "C" fn state_map_absolute_path_cb(
+    handle: Lv2StateMapPathHandle,
+    abstract_path: *const c_char,
+) -> *mut c_char {
+    if handle.is_null() {
+        return std::ptr::null_mut();
+    }
+    let Some(abstract_path) = callback_string(abstract_path) else {
+        return std::ptr::null_mut();
+    };
+
+    let store = &*(handle as *const StatePathStore);
+    match store.absolute_path(Path::new(&abstract_path)) {
+        Some(absolute_path) => absolute_path
+            .to_str()
+            .map_or(std::ptr::null_mut(), duplicate_c_string),
+        None => std::ptr::null_mut(),
+    }
+}
+
+unsafe extern "C" fn state_make_path_cb(
+    handle: Lv2StateMakePathHandle,
+    path: *const c_char,
+) -> *mut c_char {
+    if handle.is_null() {
+        return std::ptr::null_mut();
+    }
+
+    let Some(requested) = callback_string(path) else {
+        return std::ptr::null_mut();
+    };
+    let requested = Path::new(&requested);
+    if requested.as_os_str().is_empty() || requested.is_absolute() {
+        return std::ptr::null_mut();
+    }
+
+    let mut relative = PathBuf::new();
+    for component in requested.components() {
+        match component {
+            Component::Normal(segment) => relative.push(segment),
+            _ => return std::ptr::null_mut(),
+        }
+    }
+    if relative.as_os_str().is_empty() {
+        return std::ptr::null_mut();
+    }
+
+    let store = &*(handle as *const StatePathStore);
+    let Some(root) = store.ensure_root() else {
+        return std::ptr::null_mut();
+    };
+    let full_path = root.join(relative);
+    let Some(parent) = full_path.parent() else {
+        return std::ptr::null_mut();
+    };
+    if std::fs::create_dir_all(parent).is_err() {
+        return std::ptr::null_mut();
+    }
+
+    full_path
+        .to_str()
+        .map_or_else(std::ptr::null_mut, duplicate_c_string)
+}
+
+unsafe extern "C" fn state_free_path_cb(_handle: Lv2StateFreePathHandle, path: *mut c_char) {
+    if !path.is_null() {
+        unsafe { libc::free(path as *mut c_void) };
     }
 }
 
@@ -86,11 +291,21 @@ unsafe extern "C" fn unmap_uri_cb(handle: *mut c_void, urid: Lv2Urid) -> *const 
 struct FeatureData {
     map_uri: CString,
     unmap_uri: CString,
+    state_map_path_uri: CString,
+    state_make_path_uri: CString,
+    state_free_path_uri: CString,
     map: Lv2UridMap,
     unmap: Lv2UridUnmap,
+    state_map_path: Lv2StateMapPath,
+    state_make_path: Lv2StateMakePath,
+    state_free_path: Lv2StateFreePath,
     map_feature: Lv2Feature,
     unmap_feature: Lv2Feature,
+    state_map_path_feature: Lv2Feature,
+    state_make_path_feature: Lv2Feature,
+    state_free_path_feature: Lv2Feature,
     store: UridStore,
+    state_paths: StatePathStore,
 }
 
 /// Stable set of features handed to every LV2 plugin instance.
@@ -104,10 +319,19 @@ impl HostFeatures {
             .map_err(|e| HostError::InitError(format!("Invalid URID map URI: {e}")))?;
         let unmap_uri = CString::new(uri::LV2_URID_UNMAP)
             .map_err(|e| HostError::InitError(format!("Invalid URID unmap URI: {e}")))?;
+        let state_map_path_uri = CString::new(uri::LV2_STATE_MAP_PATH)
+            .map_err(|e| HostError::InitError(format!("Invalid state mapPath URI: {e}")))?;
+        let state_make_path_uri = CString::new(uri::LV2_STATE_MAKE_PATH)
+            .map_err(|e| HostError::InitError(format!("Invalid state makePath URI: {e}")))?;
+        let state_free_path_uri = CString::new(uri::LV2_STATE_FREE_PATH)
+            .map_err(|e| HostError::InitError(format!("Invalid state freePath URI: {e}")))?;
 
         let mut data = Box::new(FeatureData {
             map_uri,
             unmap_uri,
+            state_map_path_uri,
+            state_make_path_uri,
+            state_free_path_uri,
             map: Lv2UridMap {
                 handle: std::ptr::null_mut(),
                 map: Some(map_uri_cb),
@@ -115,6 +339,19 @@ impl HostFeatures {
             unmap: Lv2UridUnmap {
                 handle: std::ptr::null_mut(),
                 unmap: Some(unmap_uri_cb),
+            },
+            state_map_path: Lv2StateMapPath {
+                handle: std::ptr::null_mut(),
+                abstract_path: Some(state_map_abstract_path_cb),
+                absolute_path: Some(state_map_absolute_path_cb),
+            },
+            state_make_path: Lv2StateMakePath {
+                handle: std::ptr::null_mut(),
+                path: Some(state_make_path_cb),
+            },
+            state_free_path: Lv2StateFreePath {
+                handle: std::ptr::null_mut(),
+                free_path: Some(state_free_path_cb),
             },
             map_feature: Lv2Feature {
                 uri: std::ptr::null(),
@@ -124,17 +361,46 @@ impl HostFeatures {
                 uri: std::ptr::null(),
                 data: std::ptr::null_mut(),
             },
+            state_map_path_feature: Lv2Feature {
+                uri: std::ptr::null(),
+                data: std::ptr::null_mut(),
+            },
+            state_make_path_feature: Lv2Feature {
+                uri: std::ptr::null(),
+                data: std::ptr::null_mut(),
+            },
+            state_free_path_feature: Lv2Feature {
+                uri: std::ptr::null(),
+                data: std::ptr::null_mut(),
+            },
             store: UridStore::new(),
+            state_paths: StatePathStore::new(),
         });
 
         let store_handle = (&data.store as *const UridStore) as *const c_void as *mut c_void;
         data.map.handle = store_handle;
         data.unmap.handle = store_handle;
 
+        let state_path_handle =
+            (&data.state_paths as *const StatePathStore) as *const c_void as *mut c_void;
+        data.state_map_path.handle = state_path_handle;
+        data.state_make_path.handle = state_path_handle;
+        data.state_free_path.handle = state_path_handle;
+
         let map_uri_ptr = data.map_uri.as_ptr();
         let unmap_uri_ptr = data.unmap_uri.as_ptr();
+        let state_map_path_uri_ptr = data.state_map_path_uri.as_ptr();
+        let state_make_path_uri_ptr = data.state_make_path_uri.as_ptr();
+        let state_free_path_uri_ptr = data.state_free_path_uri.as_ptr();
         let map_ptr = (&data.map as *const Lv2UridMap) as *const c_void as *mut c_void;
         let unmap_ptr = (&data.unmap as *const Lv2UridUnmap) as *const c_void as *mut c_void;
+        let state_map_path_ptr =
+            (&data.state_map_path as *const Lv2StateMapPath) as *const c_void as *mut c_void;
+        let state_make_path_ptr =
+            (&data.state_make_path as *const Lv2StateMakePath) as *const c_void as *mut c_void;
+        let state_free_path_ptr =
+            (&data.state_free_path as *const Lv2StateFreePath) as *const c_void as *mut c_void;
+
         data.map_feature = Lv2Feature {
             uri: map_uri_ptr,
             data: map_ptr,
@@ -143,15 +409,30 @@ impl HostFeatures {
             uri: unmap_uri_ptr,
             data: unmap_ptr,
         };
+        data.state_map_path_feature = Lv2Feature {
+            uri: state_map_path_uri_ptr,
+            data: state_map_path_ptr,
+        };
+        data.state_make_path_feature = Lv2Feature {
+            uri: state_make_path_uri_ptr,
+            data: state_make_path_ptr,
+        };
+        data.state_free_path_feature = Lv2Feature {
+            uri: state_free_path_uri_ptr,
+            data: state_free_path_ptr,
+        };
 
         Ok(Self { data })
     }
 
     /// Null-terminated `LV2_Feature` array for `lilv_plugin_instantiate`.
-    pub(crate) fn as_feature_array(&self) -> [*const Lv2Feature; 3] {
+    pub(crate) fn as_feature_array(&self) -> [*const Lv2Feature; 6] {
         [
             &self.data.map_feature as *const Lv2Feature,
             &self.data.unmap_feature as *const Lv2Feature,
+            &self.data.state_map_path_feature as *const Lv2Feature,
+            &self.data.state_make_path_feature as *const Lv2Feature,
+            &self.data.state_free_path_feature as *const Lv2Feature,
             std::ptr::null(),
         ]
     }
@@ -193,9 +474,189 @@ mod tests {
     fn feature_array_is_null_terminated() -> HostResult<()> {
         let features = HostFeatures::new()?;
         let array = features.as_feature_array();
-        assert!(!array[0].is_null());
-        assert!(!array[1].is_null());
-        assert!(array[2].is_null());
+        assert_eq!(array.len(), 6);
+        for feature in &array[..5] {
+            assert!(!feature.is_null());
+        }
+        assert!(array[5].is_null());
+        Ok(())
+    }
+
+    #[test]
+    fn state_map_path_round_trips_absolute_paths_outside_namespace() -> HostResult<()> {
+        let features = HostFeatures::new()?;
+        let map_handle = features.data.state_map_path.handle;
+        let abstract_path = features
+            .data
+            .state_map_path
+            .abstract_path
+            .ok_or_else(|| HostError::InitError("missing state mapPath callback".into()))?;
+        let absolute_path = features
+            .data
+            .state_map_path
+            .absolute_path
+            .ok_or_else(|| HostError::InitError("missing state mapPath callback".into()))?;
+        let free_handle = features.data.state_free_path.handle;
+        let free_path = features
+            .data
+            .state_free_path
+            .free_path
+            .ok_or_else(|| HostError::InitError("missing state freePath callback".into()))?;
+
+        let original = std::env::temp_dir().join("hph-state-sample.wav");
+        let original = CString::new(original.to_string_lossy().into_owned())
+            .map_err(|e| HostError::InitError(format!("Invalid test path: {e}")))?;
+        let mapped = unsafe { abstract_path(map_handle, original.as_ptr()) };
+        assert!(!mapped.is_null());
+        assert_eq!(unsafe { CStr::from_ptr(mapped) }, original.as_c_str());
+
+        let restored = unsafe { absolute_path(map_handle, mapped) };
+        assert!(!restored.is_null());
+        assert_eq!(unsafe { CStr::from_ptr(restored) }, original.as_c_str());
+
+        unsafe {
+            free_path(free_handle, mapped);
+            free_path(free_handle, restored);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn state_map_path_makes_namespace_paths_relative() -> HostResult<()> {
+        let features = HostFeatures::new()?;
+        let map_handle = features.data.state_map_path.handle;
+        let abstract_path = features
+            .data
+            .state_map_path
+            .abstract_path
+            .ok_or_else(|| HostError::InitError("missing state mapPath callback".into()))?;
+        let absolute_path = features
+            .data
+            .state_map_path
+            .absolute_path
+            .ok_or_else(|| HostError::InitError("missing state mapPath callback".into()))?;
+        let make_handle = features.data.state_make_path.handle;
+        let make_path = features
+            .data
+            .state_make_path
+            .path
+            .ok_or_else(|| HostError::InitError("missing state makePath callback".into()))?;
+        let free_handle = features.data.state_free_path.handle;
+        let free_path = features
+            .data
+            .state_free_path
+            .free_path
+            .ok_or_else(|| HostError::InitError("missing state freePath callback".into()))?;
+
+        let requested = CString::new("nested/file.bin")
+            .map_err(|e| HostError::InitError(format!("Invalid test path: {e}")))?;
+        let created_ptr = unsafe { make_path(make_handle, requested.as_ptr()) };
+        assert!(!created_ptr.is_null());
+        let created = unsafe { CStr::from_ptr(created_ptr) }
+            .to_str()
+            .map_err(|e| HostError::InitError(format!("Invalid created path: {e}")))?
+            .to_owned();
+
+        let mapped = unsafe { abstract_path(map_handle, created_ptr) };
+        assert!(!mapped.is_null());
+        assert_eq!(
+            unsafe { CStr::from_ptr(mapped) }
+                .to_str()
+                .unwrap_or_default(),
+            "nested/file.bin"
+        );
+
+        let restored = unsafe { absolute_path(map_handle, mapped) };
+        assert!(!restored.is_null());
+        assert_eq!(
+            unsafe { CStr::from_ptr(restored) }
+                .to_str()
+                .unwrap_or_default(),
+            created
+        );
+
+        unsafe {
+            free_path(free_handle, created_ptr);
+            free_path(free_handle, mapped);
+            free_path(free_handle, restored);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn state_map_absolute_path_rejects_escaping_relative_paths() -> HostResult<()> {
+        let features = HostFeatures::new()?;
+        let map_handle = features.data.state_map_path.handle;
+        let absolute_path = features
+            .data
+            .state_map_path
+            .absolute_path
+            .ok_or_else(|| HostError::InitError("missing state mapPath callback".into()))?;
+
+        for requested in ["../escape", "nested/../../escape"] {
+            let requested = CString::new(requested)
+                .map_err(|e| HostError::InitError(format!("Invalid test path: {e}")))?;
+            assert!(unsafe { absolute_path(map_handle, requested.as_ptr()) }.is_null());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn state_make_path_creates_namespace_and_cleans_up() -> HostResult<()> {
+        let features = HostFeatures::new()?;
+        let make_handle = features.data.state_make_path.handle;
+        let make_path = features
+            .data
+            .state_make_path
+            .path
+            .ok_or_else(|| HostError::InitError("missing state makePath callback".into()))?;
+        let free_handle = features.data.state_free_path.handle;
+        let free_path = features
+            .data
+            .state_free_path
+            .free_path
+            .ok_or_else(|| HostError::InitError("missing state freePath callback".into()))?;
+
+        let requested = CString::new("file.bin")
+            .map_err(|e| HostError::InitError(format!("Invalid test path: {e}")))?;
+        let created_ptr = unsafe { make_path(make_handle, requested.as_ptr()) };
+        assert!(!created_ptr.is_null());
+
+        let created = unsafe { CStr::from_ptr(created_ptr) }
+            .to_string_lossy()
+            .into_owned();
+        let created = PathBuf::from(created);
+        assert!(created.is_absolute());
+        assert!(created.ends_with("file.bin"));
+
+        let root = created
+            .parent()
+            .ok_or_else(|| HostError::InitError("created path has no parent".into()))?
+            .to_path_buf();
+        assert!(root.is_dir());
+        assert!(root.starts_with(std::env::temp_dir()));
+
+        unsafe { free_path(free_handle, created_ptr) };
+        drop(features);
+        assert!(!root.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn state_make_path_rejects_paths_outside_namespace() -> HostResult<()> {
+        let features = HostFeatures::new()?;
+        let make_handle = features.data.state_make_path.handle;
+        let make_path = features
+            .data
+            .state_make_path
+            .path
+            .ok_or_else(|| HostError::InitError("missing state makePath callback".into()))?;
+
+        for requested in ["../escape", "/escape", "nested/../../escape"] {
+            let requested = CString::new(requested)
+                .map_err(|e| HostError::InitError(format!("Invalid test path: {e}")))?;
+            assert!(unsafe { make_path(make_handle, requested.as_ptr()) }.is_null());
+        }
         Ok(())
     }
 }

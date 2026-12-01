@@ -386,6 +386,7 @@ dependencies = [
  "hph-core",
  "hph-lv2-sys",
  "hph-lv2-test-plugin",
+ "libc",
 ]
 
 [[package]]
