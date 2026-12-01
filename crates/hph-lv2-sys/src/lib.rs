@@ -9,7 +9,7 @@
 //! `lilv.h` (for example `lilv_instance_run`) are mirrored as ABI structs and
 //! reimplemented locally by `hph-lv2` instead of being declared as symbols.
 
-use libc::{c_char, c_void};
+use libc::{c_char, c_void, size_t};
 
 #[repr(C)]
 pub struct LilvNodeImpl {
@@ -117,6 +117,110 @@ pub struct Lv2UridUnmap {
     pub unmap: Option<unsafe extern "C" fn(handle: *mut c_void, urid: Lv2Urid) -> *const c_char>,
 }
 
+/// Opaque state handle from `lv2/state/state.h`.
+pub type Lv2StateHandle = *mut c_void;
+pub type Lv2StateFreePathHandle = *mut c_void;
+pub type Lv2StateMapPathHandle = *mut c_void;
+pub type Lv2StateMakePathHandle = *mut c_void;
+
+/// `LV2_STATE_IS_POD` from `lv2/state/state.h`.
+pub const LV2_STATE_IS_POD: u32 = 1 << 0;
+/// `LV2_STATE_IS_PORTABLE` from `lv2/state/state.h`.
+pub const LV2_STATE_IS_PORTABLE: u32 = 1 << 1;
+/// `LV2_STATE_IS_NATIVE` from `lv2/state/state.h`.
+pub const LV2_STATE_IS_NATIVE: u32 = 1 << 2;
+
+/// ABI mirror of `LV2_State_Status` from `lv2/state/state.h`.
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Lv2StateStatus {
+    Success = 0,
+    ErrUnknown = 1,
+    ErrBadType = 2,
+    ErrBadFlags = 3,
+    ErrNoFeature = 4,
+    ErrNoProperty = 5,
+    ErrNoSpace = 6,
+}
+
+/// ABI mirror of `LV2_State_Store_Function` from `lv2/state/state.h`.
+pub type Lv2StateStoreFn = unsafe extern "C" fn(
+    handle: Lv2StateHandle,
+    key: u32,
+    value: *const c_void,
+    size: size_t,
+    type_: u32,
+    flags: u32,
+) -> Lv2StateStatus;
+
+/// ABI mirror of `LV2_State_Retrieve_Function` from `lv2/state/state.h`.
+pub type Lv2StateRetrieveFn = unsafe extern "C" fn(
+    handle: Lv2StateHandle,
+    key: u32,
+    size: *mut size_t,
+    type_: *mut u32,
+    flags: *mut u32,
+) -> *const c_void;
+
+/// ABI mirror of `LV2_State_Interface.save` from `lv2/state/state.h`.
+pub type Lv2StateSaveFn = unsafe extern "C" fn(
+    instance: Lv2Handle,
+    store: Lv2StateStoreFn,
+    handle: Lv2StateHandle,
+    flags: u32,
+    features: *const *const Lv2Feature,
+) -> Lv2StateStatus;
+
+/// ABI mirror of `LV2_State_Interface.restore` from `lv2/state/state.h`.
+pub type Lv2StateRestoreFn = unsafe extern "C" fn(
+    instance: Lv2Handle,
+    retrieve: Lv2StateRetrieveFn,
+    handle: Lv2StateHandle,
+    flags: u32,
+    features: *const *const Lv2Feature,
+) -> Lv2StateStatus;
+
+/// ABI mirror of `LV2_State_Interface` from `lv2/state/state.h`.
+#[repr(C)]
+pub struct Lv2StateInterface {
+    pub save: Option<Lv2StateSaveFn>,
+    pub restore: Option<Lv2StateRestoreFn>,
+}
+
+/// ABI mirror of `LV2_State_Map_Path` from `lv2/state/state.h`.
+#[repr(C)]
+pub struct Lv2StateMapPath {
+    pub handle: Lv2StateMapPathHandle,
+    pub abstract_path: Option<
+        unsafe extern "C" fn(
+            handle: Lv2StateMapPathHandle,
+            absolute_path: *const c_char,
+        ) -> *mut c_char,
+    >,
+    pub absolute_path: Option<
+        unsafe extern "C" fn(
+            handle: Lv2StateMapPathHandle,
+            abstract_path: *const c_char,
+        ) -> *mut c_char,
+    >,
+}
+
+/// ABI mirror of `LV2_State_Make_Path` from `lv2/state/state.h`.
+#[repr(C)]
+pub struct Lv2StateMakePath {
+    pub handle: Lv2StateMakePathHandle,
+    pub path: Option<
+        unsafe extern "C" fn(handle: Lv2StateMakePathHandle, path: *const c_char) -> *mut c_char,
+    >,
+}
+
+/// ABI mirror of `LV2_State_Free_Path` from `lv2/state/state.h`.
+#[repr(C)]
+pub struct Lv2StateFreePath {
+    pub handle: Lv2StateFreePathHandle,
+    pub free_path: Option<unsafe extern "C" fn(handle: Lv2StateFreePathHandle, path: *mut c_char)>,
+}
+
 extern "C" {
     pub fn lilv_free(ptr: *mut c_void);
     pub fn lilv_file_uri_parse(uri: *const c_char, hostname: *mut *mut c_char) -> *mut c_char;
@@ -203,4 +307,60 @@ extern "C" {
     );
 
     pub fn lilv_instance_free(instance: *mut LilvInstance);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::mem::{offset_of, size_of};
+
+    #[test]
+    fn state_flag_values_match_header() {
+        assert_eq!(LV2_STATE_IS_POD, 1);
+        assert_eq!(LV2_STATE_IS_PORTABLE, 2);
+        assert_eq!(LV2_STATE_IS_NATIVE, 4);
+    }
+
+    #[test]
+    fn state_status_values_match_header() {
+        assert_eq!(Lv2StateStatus::Success as u32, 0);
+        assert_eq!(Lv2StateStatus::ErrUnknown as u32, 1);
+        assert_eq!(Lv2StateStatus::ErrBadType as u32, 2);
+        assert_eq!(Lv2StateStatus::ErrBadFlags as u32, 3);
+        assert_eq!(Lv2StateStatus::ErrNoFeature as u32, 4);
+        assert_eq!(Lv2StateStatus::ErrNoProperty as u32, 5);
+        assert_eq!(Lv2StateStatus::ErrNoSpace as u32, 6);
+    }
+
+    #[test]
+    fn state_interface_abi_layouts() {
+        assert_eq!(
+            offset_of!(Lv2StateInterface, restore),
+            size_of::<Option<Lv2StateSaveFn>>()
+        );
+        assert_eq!(
+            size_of::<Lv2StateInterface>(),
+            size_of::<Option<Lv2StateSaveFn>>() + size_of::<Option<Lv2StateRestoreFn>>()
+        );
+    }
+
+    #[test]
+    fn state_path_feature_abi_layouts() {
+        assert_eq!(
+            offset_of!(Lv2StateMapPath, abstract_path),
+            size_of::<Lv2StateMapPathHandle>()
+        );
+        assert_eq!(
+            offset_of!(Lv2StateMapPath, absolute_path),
+            size_of::<Lv2StateMapPathHandle>() + size_of::<usize>()
+        );
+        assert_eq!(
+            offset_of!(Lv2StateMakePath, path),
+            size_of::<Lv2StateMakePathHandle>()
+        );
+        assert_eq!(
+            offset_of!(Lv2StateFreePath, free_path),
+            size_of::<Lv2StateFreePathHandle>()
+        );
+    }
 }
