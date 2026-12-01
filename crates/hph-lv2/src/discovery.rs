@@ -18,8 +18,8 @@ use hph_core::{HostError, HostResult};
     any(target_os = "linux", target_os = "macos", target_os = "windows")
 ))]
 use hph_lv2_sys::lilv_instance_free;
-use hph_lv2_sys::{LilvInstance, Lv2Descriptor, Lv2Handle};
-use std::ffi::c_void;
+use hph_lv2_sys::{LilvInstance, Lv2Descriptor, Lv2Handle, Lv2StateInterface};
+use std::ffi::{c_void, CString};
 use std::path::Path;
 
 #[derive(Debug, Clone)]
@@ -112,6 +112,25 @@ impl std::fmt::Debug for InstantiatedPlugin {
 // pointer is never shared concurrently.
 unsafe impl Send for InstantiatedPlugin {}
 
+fn state_interface_from_descriptor(
+    descriptor: &Lv2Descriptor,
+) -> HostResult<Option<&Lv2StateInterface>> {
+    let Some(extension_data) = descriptor.extension_data else {
+        return Ok(None);
+    };
+
+    let uri = uri::LV2_STATE_INTERFACE;
+    let uri = CString::new(uri)
+        .map_err(|error| HostError::InitError(format!("Invalid C string '{uri}': {error}")))?;
+    let data = unsafe { extension_data(uri.as_ptr()) };
+    if data.is_null() {
+        return Ok(None);
+    }
+
+    // LV2 state extension data remains valid for the lifetime of the plugin.
+    Ok(Some(unsafe { &*(data as *const Lv2StateInterface) }))
+}
+
 #[allow(dead_code)]
 impl InstantiatedPlugin {
     pub(crate) fn new(
@@ -192,6 +211,15 @@ impl InstantiatedPlugin {
         unsafe { run(handle, sample_count) };
         Ok(())
     }
+
+    /// Look up the plugin's `LV2_State_Interface` extension data.
+    ///
+    /// The returned interface is owned by the plugin library and remains valid
+    /// for the lifetime of the plugin; callers must not free it.
+    pub(crate) fn state_interface(&self) -> HostResult<Option<&Lv2StateInterface>> {
+        let (descriptor, _) = self.instance_parts()?;
+        state_interface_from_descriptor(descriptor)
+    }
 }
 
 impl Drop for InstantiatedPlugin {
@@ -270,6 +298,8 @@ impl LilvDiscovery for UnsupportedDiscovery {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::ffi::{c_char, CStr};
+    use std::ptr;
 
     fn plugin_with_features(required: &[&str], optional: &[&str]) -> DiscoveredPlugin {
         DiscoveredPlugin {
@@ -358,5 +388,70 @@ mod tests {
                 .unwrap_err();
             assert!(matches!(err, HostError::Unsupported(_)));
         }
+    }
+
+    static STATE_INTERFACE: Lv2StateInterface = Lv2StateInterface {
+        save: None,
+        restore: None,
+    };
+
+    fn descriptor_with_extension_data(
+        extension_data: Option<unsafe extern "C" fn(*const c_char) -> *const c_void>,
+    ) -> Lv2Descriptor {
+        Lv2Descriptor {
+            uri: ptr::null(),
+            instantiate: None,
+            connect_port: None,
+            activate: None,
+            run: None,
+            deactivate: None,
+            cleanup: None,
+            extension_data,
+        }
+    }
+
+    unsafe extern "C" fn extension_data_with_state(uri: *const c_char) -> *const c_void {
+        if uri.is_null() {
+            return ptr::null();
+        }
+        let requested = unsafe { CStr::from_ptr(uri) }.to_str().ok();
+        if requested == Some(uri::LV2_STATE_INTERFACE) {
+            &STATE_INTERFACE as *const Lv2StateInterface as *const c_void
+        } else {
+            ptr::null()
+        }
+    }
+
+    unsafe extern "C" fn extension_data_without_state(_uri: *const c_char) -> *const c_void {
+        ptr::null()
+    }
+
+    #[test]
+    fn state_interface_is_looked_up_by_uri() {
+        let descriptor = descriptor_with_extension_data(Some(extension_data_with_state));
+        let interface = state_interface_from_descriptor(&descriptor)
+            .expect("state lookup should succeed")
+            .expect("state interface should be present");
+
+        assert_eq!(
+            interface as *const Lv2StateInterface as *const c_void,
+            &STATE_INTERFACE as *const Lv2StateInterface as *const c_void
+        );
+    }
+
+    #[test]
+    fn state_interface_lookup_returns_none_when_extension_is_absent() {
+        let descriptor = descriptor_with_extension_data(Some(extension_data_without_state));
+        assert!(state_interface_from_descriptor(&descriptor)
+            .expect("state lookup should succeed")
+            .is_none());
+    }
+
+    #[test]
+    fn state_interface_lookup_returns_none_without_extension_callback() {
+        let descriptor = descriptor_with_extension_data(None);
+        assert!(state_interface_from_descriptor(&descriptor)
+            .expect("state lookup should succeed")
+            .is_none());
     }
 }

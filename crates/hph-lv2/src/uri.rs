@@ -16,6 +16,8 @@ pub const LV2_MIDI_EVENT: &str = "http://lv2plug.in/ns/ext/midi#MidiEvent";
 pub const LV2_URID_NS: &str = "http://lv2plug.in/ns/ext/urid#";
 pub const LV2_URID_MAP: &str = "http://lv2plug.in/ns/ext/urid#map";
 pub const LV2_URID_UNMAP: &str = "http://lv2plug.in/ns/ext/urid#unmap";
+pub const LV2_STATE_NS: &str = "http://lv2plug.in/ns/ext/state#";
+pub const LV2_STATE_INTERFACE: &str = "http://lv2plug.in/ns/ext/state#interface";
 pub const LV2_OPTIONAL_FEATURE: &str = "http://lv2plug.in/ns/lv2core#optionalFeature";
 pub const LV2_REQUIRED_FEATURE: &str = "http://lv2plug.in/ns/lv2core#requiredFeature";
 pub const DOAP_NAME: &str = "http://usefulinc.com/ns/doap#name";
@@ -46,6 +48,7 @@ mod tests {
         assert!(LV2_ATOM_PORT.starts_with("http://lv2plug.in/ns/ext/atom#"));
         assert!(LV2_URID_MAP.starts_with(LV2_URID_NS));
         assert!(LV2_URID_UNMAP.starts_with(LV2_URID_NS));
+        assert!(LV2_STATE_INTERFACE.starts_with(LV2_STATE_NS));
         assert!(SUPPORTED_FEATURES.contains(&LV2_URID_MAP));
         assert!(SUPPORTED_FEATURES.contains(&LV2_URID_UNMAP));
         assert!(DOAP_NAME.starts_with(DOAP_NS));
