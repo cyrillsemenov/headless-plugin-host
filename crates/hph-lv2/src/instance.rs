@@ -3,10 +3,10 @@
 //! Phase 3 step 4 wires live instances into the normal hph lifecycle and audio
 //! path. Step 5 applies host parameter events to LV2 control ports, step 6
 //! reports LV2 latency-port values, and phase 4 adds state save/restore.
-//! Atom/event ports remain deferred to phase 5.
+//! Phase 5 adds MIDI 1.0 atom/event-port processing.
 
-use crate::discovery::{DiscoveredPlugin, InstantiatedPlugin};
-use crate::uri;
+use crate::discovery::{DiscoveredPlugin, DiscoveredPort, InstantiatedPlugin};
+use crate::{events, uri};
 use hph_core::{
     AudioPortInfo, ExtensionProbeResult, HostError, HostResult, NotePortInfo, ParamFlags,
     ParamInfo, PluginContractChecks, PluginDescriptorInfo, PluginGui, PluginInstance, ProcessEvent,
@@ -14,6 +14,74 @@ use hph_core::{
 };
 use std::ffi::c_void;
 use std::path::PathBuf;
+
+/// Size of the per-port atom sequence buffers. Event payloads that exceed the
+/// buffer are reported as processing errors rather than truncated.
+const ATOM_BUFFER_BYTES: usize = 32 * 1024;
+
+/// Scratch storage for one atom port.
+///
+/// `LV2_Atom` event bodies are 64-bit aligned, so the backing storage is a
+/// `u64` vector rather than a byte vector whose base alignment is unspecified.
+struct AtomBuffer {
+    words: Vec<u64>,
+}
+
+impl AtomBuffer {
+    fn new(byte_len: usize) -> Self {
+        let words = byte_len.div_ceil(std::mem::size_of::<u64>());
+        Self {
+            words: vec![0; words],
+        }
+    }
+
+    fn len_bytes(&self) -> usize {
+        self.words.len() * std::mem::size_of::<u64>()
+    }
+
+    fn as_bytes(&self) -> &[u8] {
+        // SAFETY: `words` is a live allocation of `len_bytes()` contiguous
+        // bytes, and the resulting slice borrows it immutably.
+        unsafe { std::slice::from_raw_parts(self.words.as_ptr() as *const u8, self.len_bytes()) }
+    }
+
+    fn as_bytes_mut(&mut self) -> &mut [u8] {
+        // SAFETY: `words` is a live allocation of `len_bytes()` contiguous
+        // bytes, and the resulting slice borrows it mutably.
+        unsafe {
+            std::slice::from_raw_parts_mut(self.words.as_mut_ptr() as *mut u8, self.len_bytes())
+        }
+    }
+
+    fn as_mut_ptr(&mut self) -> *mut c_void {
+        self.words.as_mut_ptr() as *mut c_void
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct AtomPortBinding {
+    index: u32,
+    supports_midi: bool,
+}
+
+fn atom_port_bindings(ports: &[DiscoveredPort]) -> (Vec<AtomPortBinding>, Vec<AtomPortBinding>) {
+    let mut inputs = Vec::new();
+    let mut outputs = Vec::new();
+    for port in ports.iter().filter(|port| port.is_atom) {
+        let binding = AtomPortBinding {
+            index: port.index,
+            supports_midi: port.supports_midi,
+        };
+        if port.is_input {
+            inputs.push(binding);
+        } else {
+            outputs.push(binding);
+        }
+    }
+    inputs.sort_unstable_by_key(|port| port.index);
+    outputs.sort_unstable_by_key(|port| port.index);
+    (inputs, outputs)
+}
 
 pub struct Lv2PluginInstance {
     descriptor: PluginDescriptorInfo,
@@ -32,6 +100,12 @@ pub struct Lv2PluginInstance {
     latency: Option<u32>,
     cv_ports: Vec<u32>,
     cv_buffers: Vec<Vec<f32>>,
+    atom_inputs: Vec<AtomPortBinding>,
+    atom_outputs: Vec<AtomPortBinding>,
+    atom_input_buffers: Vec<AtomBuffer>,
+    atom_output_buffers: Vec<AtomBuffer>,
+    atom_sequence_urid: u32,
+    midi_event_urid: u32,
     silence: Vec<f32>,
 }
 
@@ -57,6 +131,7 @@ impl Lv2PluginInstance {
             .map(|port| port.index)
             .collect();
         cv_ports.sort_unstable();
+        let (atom_inputs, atom_outputs) = atom_port_bindings(&plugin.ports);
 
         let control_values: Vec<f32> = control_ports.iter().map(|(_, value)| *value).collect();
 
@@ -77,6 +152,12 @@ impl Lv2PluginInstance {
             latency: latency_port.map(|_| 0),
             cv_ports,
             cv_buffers: Vec::new(),
+            atom_inputs,
+            atom_outputs,
+            atom_input_buffers: Vec::new(),
+            atom_output_buffers: Vec::new(),
+            atom_sequence_urid: 0,
+            midi_event_urid: 0,
             silence: Vec::new(),
         }
     }
@@ -85,7 +166,7 @@ impl Lv2PluginInstance {
         self.control_ports.iter().position(|&port| port == id)
     }
 
-    fn control_port(&self, id: u32) -> Option<&crate::discovery::DiscoveredPort> {
+    fn control_port(&self, id: u32) -> Option<&DiscoveredPort> {
         self.plugin
             .ports
             .iter()
@@ -94,6 +175,9 @@ impl Lv2PluginInstance {
 
     /// Apply host parameter events to the control-port scratch values that are
     /// connected to the live LV2 instance for each process block.
+    ///
+    /// Note and MIDI events are delivered through atom ports during
+    /// [`PluginInstance::process`], not here.
     fn apply_param_events(&mut self, events: &[ProcessEvent]) -> HostResult<()> {
         for event in events {
             match event {
@@ -122,12 +206,74 @@ impl Lv2PluginInstance {
                 }
                 ProcessEvent::NoteOn { .. }
                 | ProcessEvent::NoteOff { .. }
-                | ProcessEvent::Midi1 { .. } => {
-                    return Err(HostError::Unsupported(
-                        "LV2 note and MIDI events are not supported until Phase 5".into(),
-                    ));
-                }
+                | ProcessEvent::Midi1 { .. } => {}
             }
+        }
+        Ok(())
+    }
+
+    fn atom_port_index(binding: &AtomPortBinding) -> HostResult<u16> {
+        u16::try_from(binding.index).map_err(|_| {
+            HostError::ProcessError(format!(
+                "LV2 atom port index {} cannot be represented as a note port",
+                binding.index
+            ))
+        })
+    }
+
+    /// Encode this block's MIDI events into every atom input sequence.
+    fn prepare_atom_inputs(&mut self, frames: u32, in_events: &[ProcessEvent]) -> HostResult<()> {
+        for (slot, binding) in self.atom_inputs.iter().enumerate() {
+            let port = Self::atom_port_index(binding)?;
+            events::write_sequence(
+                self.atom_input_buffers[slot].as_bytes_mut(),
+                self.atom_sequence_urid,
+                self.midi_event_urid,
+                port,
+                frames,
+                in_events,
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Clear output sequences before `run()` so plugins can append to a valid
+    /// empty sequence when they do not overwrite the buffer wholesale.
+    fn prepare_atom_outputs(&mut self, frames: u32) -> HostResult<()> {
+        for (slot, binding) in self.atom_outputs.iter().enumerate() {
+            let port = Self::atom_port_index(binding)?;
+            events::write_sequence(
+                self.atom_output_buffers[slot].as_bytes_mut(),
+                self.atom_sequence_urid,
+                self.midi_event_urid,
+                port,
+                frames,
+                &[],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Decode MIDI events produced on MIDI-capable atom output ports.
+    fn read_atom_outputs(&mut self, out_events: &mut Vec<ProcessEvent>) -> HostResult<()> {
+        for (slot, binding) in self.atom_outputs.iter().enumerate() {
+            if !binding.supports_midi {
+                continue;
+            }
+            let port = Self::atom_port_index(binding)?;
+            let data = self.atom_output_buffers[slot].as_bytes();
+            // Plugins may write a non-sequence atom (or nothing) on a port that
+            // also supports MIDI. Only sequence outputs can carry MIDI events.
+            if events::atom_type(data) != Some(self.atom_sequence_urid) {
+                continue;
+            }
+            events::read_sequence(
+                data,
+                self.atom_sequence_urid,
+                self.midi_event_urid,
+                port,
+                out_events,
+            )?;
         }
         Ok(())
     }
@@ -176,9 +322,9 @@ impl PluginContractChecks for Lv2PluginInstance {
         {
             out.push(ExtensionProbeResult {
                 name: uri::LV2_MIDI_EVENT.into(),
-                supported: false,
-                valid_vtable: false,
-                notes: "LV2 MIDI/event ports are not implemented until Phase 5".into(),
+                supported: true,
+                valid_vtable: true,
+                notes: "MIDI 1.0 events are exchanged over atom:Sequence ports".into(),
             });
         }
 
@@ -318,11 +464,6 @@ impl PluginInstance for Lv2PluginInstance {
                 unsupported.join(", ")
             )));
         }
-        if self.plugin.ports.iter().any(|port| port.is_atom) {
-            return Err(HostError::Unsupported(
-                "LV2 atom/event ports are not supported until a later step".into(),
-            ));
-        }
 
         if self.live.is_none() || self.sample_rate != sample_rate {
             self.live = None;
@@ -334,11 +475,17 @@ impl PluginInstance for Lv2PluginInstance {
             self.sample_rate = sample_rate;
         }
 
-        let live = self
-            .live
-            .as_ref()
-            .ok_or_else(|| HostError::InitError("LV2 instance was not created".into()))?;
-        live.activate()?;
+        let (sequence_urid, midi_event_urid) = {
+            let live = self
+                .live
+                .as_ref()
+                .ok_or_else(|| HostError::InitError("LV2 instance was not created".into()))?;
+            live.activate()?;
+            (
+                live.features().urid_map(uri::LV2_ATOM_SEQUENCE)?,
+                live.features().urid_map(uri::LV2_MIDI_EVENT)?,
+            )
+        };
 
         self.max_frames = (max_frames as usize).max(256);
         // Control values are deliberately kept across activation so values
@@ -346,6 +493,18 @@ impl PluginInstance for Lv2PluginInstance {
         self.latency_value = 0.0;
         self.latency = self.latency_port.map(|_| 0);
         self.cv_buffers = vec![vec![0.0f32; self.max_frames]; self.cv_ports.len()];
+        self.atom_sequence_urid = sequence_urid;
+        self.midi_event_urid = midi_event_urid;
+        self.atom_input_buffers = self
+            .atom_inputs
+            .iter()
+            .map(|_| AtomBuffer::new(ATOM_BUFFER_BYTES))
+            .collect();
+        self.atom_output_buffers = self
+            .atom_outputs
+            .iter()
+            .map(|_| AtomBuffer::new(ATOM_BUFFER_BYTES))
+            .collect();
         self.silence = vec![0.0f32; self.max_frames];
         self.activated = true;
         Ok(())
@@ -358,6 +517,10 @@ impl PluginInstance for Lv2PluginInstance {
         if let Some(live) = &self.live {
             let _ = live.deactivate();
         }
+        self.atom_input_buffers.clear();
+        self.atom_output_buffers.clear();
+        self.atom_sequence_urid = 0;
+        self.midi_event_urid = 0;
         self.activated = false;
     }
 
@@ -374,7 +537,7 @@ impl PluginInstance for Lv2PluginInstance {
         &mut self,
         buffers: &mut hph_core::AudioProcessBuffers<'_>,
         in_events: &[ProcessEvent],
-        _out_events: &mut Vec<ProcessEvent>,
+        out_events: &mut Vec<ProcessEvent>,
     ) -> HostResult<ProcessStatus> {
         if !self.activated {
             return Err(HostError::ProcessError(
@@ -390,6 +553,9 @@ impl PluginInstance for Lv2PluginInstance {
                 self.max_frames
             )));
         }
+
+        self.prepare_atom_inputs(frames as u32, in_events)?;
+        self.prepare_atom_outputs(frames as u32)?;
 
         let live = self
             .live
@@ -423,8 +589,17 @@ impl PluginInstance for Lv2PluginInstance {
             let ptr = self.cv_buffers[slot].as_mut_ptr() as *mut c_void;
             unsafe { live.connect_port(index, ptr)? };
         }
+        for (slot, binding) in self.atom_inputs.iter().enumerate() {
+            let ptr = self.atom_input_buffers[slot].as_mut_ptr();
+            unsafe { live.connect_port(binding.index, ptr)? };
+        }
+        for (slot, binding) in self.atom_outputs.iter().enumerate() {
+            let ptr = self.atom_output_buffers[slot].as_mut_ptr();
+            unsafe { live.connect_port(binding.index, ptr)? };
+        }
 
         live.run(frames as u32)?;
+        self.read_atom_outputs(out_events)?;
         if self.latency_port.is_some() {
             self.latency = Some(self.latency_value.round().max(0.0) as u32);
         }
@@ -594,6 +769,48 @@ mod tests {
         }
     }
 
+    fn note_on(sample_offset: u32, port_index: u16, key: i16) -> ProcessEvent {
+        ProcessEvent::NoteOn {
+            sample_offset,
+            port_index,
+            channel: 0,
+            key,
+            note_id: -1,
+            velocity: 1.0,
+        }
+    }
+
+    fn midi1(sample_offset: u32, port_index: u16, data: [u8; 3]) -> ProcessEvent {
+        ProcessEvent::Midi1 {
+            sample_offset,
+            port_index,
+            data,
+        }
+    }
+
+    fn atom_instance() -> Lv2PluginInstance {
+        let mut inst = instance();
+        inst.plugin.ports.push(atom_port(4, true, true));
+        inst.plugin.ports.push(atom_port(5, false, true));
+        inst.plugin.ports.push(atom_port(6, false, false));
+        let (atom_inputs, atom_outputs) = atom_port_bindings(&inst.plugin.ports);
+        inst.atom_inputs = atom_inputs;
+        inst.atom_outputs = atom_outputs;
+        inst.atom_input_buffers = inst
+            .atom_inputs
+            .iter()
+            .map(|_| AtomBuffer::new(256))
+            .collect();
+        inst.atom_output_buffers = inst
+            .atom_outputs
+            .iter()
+            .map(|_| AtomBuffer::new(256))
+            .collect();
+        inst.atom_sequence_urid = 7;
+        inst.midi_event_urid = 11;
+        inst
+    }
+
     #[test]
     fn audio_ports_and_params_are_derived_from_discovery() {
         let inst = instance();
@@ -683,26 +900,203 @@ mod tests {
     }
 
     #[test]
-    fn unsupported_events_are_rejected() {
+    fn unsupported_param_events_are_rejected() {
         let mut inst = instance();
         let mut out_events = Vec::new();
-        let note = ProcessEvent::NoteOn {
-            sample_offset: 0,
-            port_index: 0,
-            channel: 0,
-            key: 60,
-            note_id: 1,
-            velocity: 0.5,
-        };
+        let note = note_on(0, 0, 60);
 
-        assert!(matches!(
-            inst.flush_params(&[note], &mut out_events),
-            Err(HostError::Unsupported(_))
-        ));
+        // Note events are delivered through atom ports during process(), so
+        // flush_params() simply ignores them.
+        assert!(inst.flush_params(&[note], &mut out_events).is_ok());
         assert!(matches!(
             inst.flush_params(&[param_event(99, 0.5)], &mut out_events),
             Err(HostError::Unsupported(_))
         ));
+
+        let modulation = ProcessEvent::ParamMod {
+            sample_offset: 0,
+            param_id: 2,
+            note_id: -1,
+            port_index: -1,
+            channel: -1,
+            key: -1,
+            amount: 0.5,
+        };
+        assert!(matches!(
+            inst.flush_params(&[modulation], &mut out_events),
+            Err(HostError::Unsupported(_))
+        ));
+    }
+
+    #[test]
+    fn atom_port_bindings_split_and_sort_ports() {
+        let mut ports = vec![
+            atom_port(5, false, true),
+            atom_port(3, true, false),
+            atom_port(7, true, true),
+            atom_port(1, false, false),
+        ];
+        let mut audio = atom_port(0, true, true);
+        audio.is_atom = false;
+        ports.push(audio);
+
+        let (inputs, outputs) = atom_port_bindings(&ports);
+        assert_eq!(
+            inputs,
+            vec![
+                AtomPortBinding {
+                    index: 3,
+                    supports_midi: false,
+                },
+                AtomPortBinding {
+                    index: 7,
+                    supports_midi: true,
+                },
+            ]
+        );
+        assert_eq!(
+            outputs,
+            vec![
+                AtomPortBinding {
+                    index: 1,
+                    supports_midi: false,
+                },
+                AtomPortBinding {
+                    index: 5,
+                    supports_midi: true,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn prepare_atom_inputs_encodes_only_events_for_the_midi_port() {
+        let mut inst = atom_instance();
+        let events = [
+            note_on(3, 4, 60),
+            note_on(3, 9, 61),
+            midi1(5, 4, [0xB0, 7, 100]),
+        ];
+
+        inst.prepare_atom_inputs(64, &events).unwrap();
+
+        let mut decoded = Vec::new();
+        events::read_sequence(
+            inst.atom_input_buffers[0].as_bytes(),
+            inst.atom_sequence_urid,
+            inst.midi_event_urid,
+            4,
+            &mut decoded,
+        )
+        .unwrap();
+
+        assert_eq!(decoded.len(), 2);
+        assert!(matches!(
+            decoded[0],
+            ProcessEvent::NoteOn {
+                sample_offset: 3,
+                port_index: 4,
+                key: 60,
+                ..
+            }
+        ));
+        assert!(matches!(
+            decoded[1],
+            ProcessEvent::Midi1 {
+                sample_offset: 5,
+                port_index: 4,
+                data: [0xB0, 7, 100],
+            }
+        ));
+    }
+
+    #[test]
+    fn prepare_atom_outputs_writes_empty_sequences() {
+        let mut inst = atom_instance();
+
+        inst.prepare_atom_outputs(64).unwrap();
+
+        for (slot, binding) in inst.atom_outputs.iter().enumerate() {
+            let mut decoded = Vec::new();
+            events::read_sequence(
+                inst.atom_output_buffers[slot].as_bytes(),
+                inst.atom_sequence_urid,
+                inst.midi_event_urid,
+                u16::try_from(binding.index).unwrap(),
+                &mut decoded,
+            )
+            .unwrap();
+            assert!(decoded.is_empty());
+        }
+    }
+
+    #[test]
+    fn read_atom_outputs_decodes_only_midi_capable_ports() {
+        let mut inst = atom_instance();
+        events::write_sequence(
+            inst.atom_output_buffers[0].as_bytes_mut(),
+            inst.atom_sequence_urid,
+            inst.midi_event_urid,
+            5,
+            64,
+            &[note_on(2, 5, 60)],
+        )
+        .unwrap();
+        events::write_sequence(
+            inst.atom_output_buffers[1].as_bytes_mut(),
+            inst.atom_sequence_urid,
+            inst.midi_event_urid,
+            6,
+            64,
+            &[note_on(4, 6, 62)],
+        )
+        .unwrap();
+
+        let mut decoded = Vec::new();
+        inst.read_atom_outputs(&mut decoded).unwrap();
+
+        assert_eq!(decoded.len(), 1);
+        assert!(matches!(
+            decoded[0],
+            ProcessEvent::NoteOn {
+                sample_offset: 2,
+                port_index: 5,
+                key: 60,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn read_atom_outputs_ignores_non_sequence_atoms() {
+        let mut inst = atom_instance();
+        let data = inst.atom_output_buffers[0].as_bytes_mut();
+        data[0..4].copy_from_slice(&0u32.to_ne_bytes());
+        data[4..8].copy_from_slice(&123u32.to_ne_bytes());
+
+        let mut decoded = Vec::new();
+        inst.read_atom_outputs(&mut decoded).unwrap();
+
+        assert!(decoded.is_empty());
+    }
+
+    #[test]
+    fn midi_atom_ports_are_reported_as_supported() {
+        let inst = atom_instance();
+        let probes = inst.probe_extensions();
+
+        assert!(probes.iter().any(|probe| {
+            probe.name == uri::LV2_MIDI_EVENT && probe.supported && probe.valid_vtable
+        }));
+    }
+
+    #[test]
+    fn non_midi_atom_ports_do_not_report_midi_support() {
+        let mut inst = instance();
+        inst.plugin.ports.push(atom_port(4, true, false));
+
+        let probes = inst.probe_extensions();
+        assert!(!probes.iter().any(|probe| probe.name == uri::LV2_MIDI_EVENT));
     }
 
     #[test]

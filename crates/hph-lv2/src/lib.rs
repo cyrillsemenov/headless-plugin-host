@@ -2,8 +2,8 @@
 //!
 //! Phase 2 implements discovery and descriptor/port reporting via `lilv`.
 //! Phase 3 adds live instances, host features, audio/control-port processing,
-//! and latency reporting. Phase 4 adds state save/restore; atom/event ports
-//! remain deferred.
+//! and latency reporting. Phase 4 adds state save/restore. Phase 5 adds MIDI
+//! 1.0 event processing over atom sequences.
 
 pub mod bundle;
 pub(crate) mod discovery;

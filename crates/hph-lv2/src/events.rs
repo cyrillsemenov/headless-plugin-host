@@ -7,7 +7,6 @@
 //!
 //! Timestamps use audio frames, the default unit for `LV2_Descriptor::run()`.
 //! Every event body is padded to 64 bits as required by `atom.h`.
-#![allow(dead_code)] // Wired into the live instance in the next phase 5 step.
 
 use hph_core::{HostError, HostResult, ProcessEvent};
 use hph_lv2_sys::{
@@ -91,6 +90,11 @@ pub(crate) fn write_sequence(
         .map_err(|_| HostError::ProcessError("LV2 atom sequence is too large".into()))?;
     put_u32(buffer, 0, body_size);
     Ok(len)
+}
+
+/// Type of the atom stored at the start of an LV2 port buffer.
+pub(crate) fn atom_type(data: &[u8]) -> Option<u32> {
+    read_u32(data, 4)
 }
 
 /// Decode an `atom:Sequence` into MIDI events on `midi_port`.
