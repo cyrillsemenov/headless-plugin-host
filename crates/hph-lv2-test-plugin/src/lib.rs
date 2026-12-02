@@ -4,15 +4,35 @@
 //! output, one gain control port, and one latency control port. `run()`
 //! multiplies input samples by the connected control value and reports a fixed
 //! latency so host parameter and latency routing can be verified with real
-//! `lilv`. Events and state remain out of scope.
+//! `lilv`.
+//!
+//! The state extension stores the effective gain both as a POD property and as
+//! a file created through `state#makePath`. Restoring the file (or, when no
+//! path property exists, the POD property) overrides the gain port value so
+//! host-side state transport can be observed through audio output. Event ports
+//! remain out of scope.
 
-use hph_lv2_sys::{Lv2Descriptor, Lv2Feature, Lv2Handle, Lv2UridMap, Lv2UridUnmap};
-use std::ffi::{c_char, c_void, CStr};
+use hph_lv2_sys::{
+    Lv2Descriptor, Lv2Feature, Lv2Handle, Lv2StateFreePath, Lv2StateInterface, Lv2StateMakePath,
+    Lv2StateMapPath, Lv2StateRetrieveFn, Lv2StateStatus, Lv2StateStoreFn, Lv2UridMap, Lv2UridUnmap,
+    LV2_STATE_IS_POD, LV2_STATE_IS_PORTABLE,
+};
+use std::ffi::{c_char, c_void, CStr, CString};
 
 const PLUGIN_URI: &[u8] = b"http://hph.example.org/lv2/step1#instance\0";
 const MAP_URI: &[u8] = b"http://lv2plug.in/ns/ext/urid#map\0";
 const UNMAP_URI: &[u8] = b"http://lv2plug.in/ns/ext/urid#unmap\0";
 const PROBE_URI: &[u8] = b"http://hph.example.org/lv2/urid#probe\0";
+const STATE_URI: &[u8] = b"http://lv2plug.in/ns/ext/state#interface\0";
+const MAKE_PATH_URI: &[u8] = b"http://lv2plug.in/ns/ext/state#makePath\0";
+const MAP_PATH_URI: &[u8] = b"http://lv2plug.in/ns/ext/state#mapPath\0";
+const FREE_PATH_URI: &[u8] = b"http://lv2plug.in/ns/ext/state#freePath\0";
+const GAIN_KEY_URI: &[u8] = b"http://hph.example.org/lv2/state#gain\0";
+const GAIN_FILE_KEY_URI: &[u8] = b"http://hph.example.org/lv2/state#gainFile\0";
+const ATOM_FLOAT_URI: &[u8] = b"http://lv2plug.in/ns/ext/atom#Float\0";
+const ATOM_PATH_URI: &[u8] = b"http://lv2plug.in/ns/ext/atom#Path\0";
+const GAIN_FILE_NAME: &[u8] = b"gain.txt\0";
+const STATE_FLAGS: u32 = LV2_STATE_IS_POD | LV2_STATE_IS_PORTABLE;
 const DEFAULT_GAIN: f32 = 0.5;
 const LATENCY_FRAMES: f32 = 64.0;
 
@@ -22,7 +42,13 @@ struct PluginState {
     gain: *mut f32,
     latency: *mut f32,
     activated: bool,
+    saved_gain: Option<f32>,
 }
+
+static STATE_INTERFACE: Lv2StateInterface = Lv2StateInterface {
+    save: Some(state_save),
+    restore: Some(state_restore),
+};
 
 static DESCRIPTOR: Lv2Descriptor = Lv2Descriptor {
     uri: PLUGIN_URI.as_ptr() as *const c_char,
@@ -32,53 +58,364 @@ static DESCRIPTOR: Lv2Descriptor = Lv2Descriptor {
     run: Some(run),
     deactivate: Some(deactivate),
     cleanup: Some(cleanup),
-    extension_data: None,
+    extension_data: Some(extension_data),
 };
+
+fn expected_uri(uri: &[u8]) -> &[u8] {
+    if uri.last() == Some(&0) {
+        &uri[..uri.len() - 1]
+    } else {
+        uri
+    }
+}
+
+/// Find a host feature by URI and return its opaque data pointer.
+///
+/// # Safety
+/// `features` must be a valid null-terminated array of `LV2_Feature` pointers.
+unsafe fn feature_data(features: *const *const Lv2Feature, uri: &[u8]) -> Option<*mut c_void> {
+    if features.is_null() {
+        return None;
+    }
+    let expected = expected_uri(uri);
+    let mut index = 0usize;
+    loop {
+        let feature = *features.add(index);
+        if feature.is_null() {
+            return None;
+        }
+        let feature_uri = (*feature).uri;
+        if feature_uri.is_null() {
+            return None;
+        }
+        if CStr::from_ptr(feature_uri).to_bytes() == expected {
+            return Some((*feature).data);
+        }
+        index += 1;
+    }
+}
+
+/// Map a URI through the `urid:map` host feature.
+///
+/// # Safety
+/// `features` must be a valid null-terminated array of `LV2_Feature` pointers.
+unsafe fn map_uri(features: *const *const Lv2Feature, uri: &[u8]) -> Option<u32> {
+    let data = feature_data(features, MAP_URI)?;
+    if data.is_null() {
+        return None;
+    }
+    let map = &*(data as *const Lv2UridMap);
+    let map_fn = map.map?;
+    if map.handle.is_null() {
+        return None;
+    }
+    let urid = map_fn(map.handle, uri.as_ptr() as *const c_char);
+    if urid == 0 {
+        None
+    } else {
+        Some(urid)
+    }
+}
+
+/// Free a path allocated by the host through `state#makePath`/`state#mapPath`.
+///
+/// # Safety
+/// `path` must come from the host path features and must not be freed twice.
+unsafe fn free_path(features: *const *const Lv2Feature, path: *mut c_char) {
+    if path.is_null() {
+        return;
+    }
+    let Some(data) = feature_data(features, FREE_PATH_URI) else {
+        return;
+    };
+    if data.is_null() {
+        return;
+    }
+    let free = &*(data as *const Lv2StateFreePath);
+    if let Some(free_fn) = free.free_path {
+        free_fn(free.handle, path);
+    }
+}
+
+/// Extract a NUL-terminated path from a state property.
+fn path_string(value: &[u8]) -> Option<&str> {
+    let end = value
+        .iter()
+        .position(|&byte| byte == 0)
+        .unwrap_or(value.len());
+    let value = std::str::from_utf8(&value[..end]).ok()?;
+    if value.is_empty() {
+        None
+    } else {
+        Some(value)
+    }
+}
+
+/// The gain currently exposed by the control port.
+fn port_gain(state: &PluginState) -> f32 {
+    if state.gain.is_null() {
+        DEFAULT_GAIN
+    } else {
+        unsafe { *state.gain }
+    }
+}
+
+/// The gain `run()` should use for the next block.
+///
+/// A restored value is applied to the connected control port and then
+/// released, so later parameter changes take effect normally.
+///
+/// # Safety
+/// `state` must be a live plugin state with valid port pointers.
+unsafe fn effective_gain(state: &mut PluginState) -> f32 {
+    if let Some(saved) = state.saved_gain {
+        state.saved_gain = None;
+        if !state.gain.is_null() {
+            *state.gain = saved;
+        }
+        saved
+    } else {
+        port_gain(state)
+    }
+}
+
+unsafe fn retrieve_value(
+    retrieve: Lv2StateRetrieveFn,
+    handle: *mut c_void,
+    key: u32,
+) -> (*const c_void, usize, u32) {
+    let mut size = 0usize;
+    let mut type_ = 0u32;
+    let mut flags = 0u32;
+    let value = retrieve(handle, key, &mut size, &mut type_, &mut flags);
+    (value, size, type_)
+}
+
+/// Read a gain value from a `gain.txt` file referenced by a path property.
+///
+/// # Safety
+/// `features` must be a valid null-terminated feature array and `path_value`
+/// must be the property payload returned by `retrieve`.
+unsafe fn gain_from_path_property(
+    features: *const *const Lv2Feature,
+    path_value: &[u8],
+) -> Option<f32> {
+    let abstract_path = path_string(path_value)?;
+    let data = feature_data(features, MAP_PATH_URI)?;
+    if data.is_null() {
+        return None;
+    }
+    let map = &*(data as *const Lv2StateMapPath);
+    let absolute_fn = map.absolute_path?;
+    if map.handle.is_null() {
+        return None;
+    }
+
+    let requested = CString::new(abstract_path).ok()?;
+    let absolute = absolute_fn(map.handle, requested.as_ptr());
+    if absolute.is_null() {
+        return None;
+    }
+    let absolute_path = CStr::from_ptr(absolute).to_string_lossy().into_owned();
+    let gain = std::fs::read(&absolute_path).ok().and_then(|bytes| {
+        if bytes.len() == 4 {
+            Some(f32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+        } else {
+            None
+        }
+    });
+    free_path(features, absolute);
+    gain
+}
+
+/// Retrieve a gain stored as a file, if the host provides a usable one.
+///
+/// # Safety
+/// `features` must be a valid feature array and `handle` must be valid for
+/// `retrieve`.
+unsafe fn gain_from_state_file(
+    features: *const *const Lv2Feature,
+    retrieve: Lv2StateRetrieveFn,
+    handle: *mut c_void,
+) -> Option<f32> {
+    let key = map_uri(features, GAIN_FILE_KEY_URI)?;
+    let atom_path = map_uri(features, ATOM_PATH_URI)?;
+    let (value, size, type_) = retrieve_value(retrieve, handle, key);
+    if value.is_null() || size == 0 || type_ != atom_path {
+        return None;
+    }
+
+    let value = std::slice::from_raw_parts(value as *const u8, size);
+    gain_from_path_property(features, value)
+}
+
+/// # Safety
+/// `uri` must be a valid NUL-terminated string or null.
+unsafe extern "C" fn extension_data(uri: *const c_char) -> *const c_void {
+    if uri.is_null() {
+        return std::ptr::null();
+    }
+    let requested = CStr::from_ptr(uri).to_bytes();
+    if requested == expected_uri(STATE_URI) {
+        &STATE_INTERFACE as *const Lv2StateInterface as *const c_void
+    } else {
+        std::ptr::null()
+    }
+}
+
+/// Store the effective gain as a float property and, when the host provides the
+/// state path features, as a `state#makePath` file.
+///
+/// # Safety
+/// `instance` must be a live handle from `instantiate`; `store` and `features`
+/// must be valid for the duration of the call.
+unsafe extern "C" fn state_save(
+    instance: Lv2Handle,
+    store: Lv2StateStoreFn,
+    handle: *mut c_void,
+    _flags: u32,
+    features: *const *const Lv2Feature,
+) -> Lv2StateStatus {
+    if instance.is_null() {
+        return Lv2StateStatus::ErrUnknown;
+    }
+    let state = &mut *(instance as *mut PluginState);
+
+    let Some(gain_key) = map_uri(features, GAIN_KEY_URI) else {
+        return Lv2StateStatus::ErrNoFeature;
+    };
+    let Some(atom_float) = map_uri(features, ATOM_FLOAT_URI) else {
+        return Lv2StateStatus::ErrNoFeature;
+    };
+
+    let gain = match state.saved_gain {
+        Some(saved) => saved,
+        None => port_gain(state),
+    };
+    let gain_bytes = gain.to_le_bytes();
+    let status = store(
+        handle,
+        gain_key,
+        gain_bytes.as_ptr() as *const c_void,
+        gain_bytes.len(),
+        atom_float,
+        STATE_FLAGS,
+    );
+    if status != Lv2StateStatus::Success {
+        return status;
+    }
+
+    let path_features = match (
+        feature_data(features, MAKE_PATH_URI),
+        feature_data(features, MAP_PATH_URI),
+        feature_data(features, FREE_PATH_URI),
+    ) {
+        (Some(make), Some(map), Some(free))
+            if !make.is_null() && !map.is_null() && !free.is_null() =>
+        {
+            Some((make, map))
+        }
+        _ => None,
+    };
+    let Some((make_data, map_data)) = path_features else {
+        return Lv2StateStatus::Success;
+    };
+    let Some(file_key) = map_uri(features, GAIN_FILE_KEY_URI) else {
+        return Lv2StateStatus::ErrNoFeature;
+    };
+    let Some(atom_path) = map_uri(features, ATOM_PATH_URI) else {
+        return Lv2StateStatus::ErrNoFeature;
+    };
+
+    let make = &*(make_data as *const Lv2StateMakePath);
+    let map = &*(map_data as *const Lv2StateMapPath);
+    let (Some(make_fn), Some(abstract_fn)) = (make.path, map.abstract_path) else {
+        return Lv2StateStatus::ErrNoFeature;
+    };
+    if make.handle.is_null() || map.handle.is_null() {
+        return Lv2StateStatus::ErrNoFeature;
+    }
+
+    let absolute = make_fn(make.handle, GAIN_FILE_NAME.as_ptr() as *const c_char);
+    if absolute.is_null() {
+        return Lv2StateStatus::ErrUnknown;
+    }
+    let absolute_path = CStr::from_ptr(absolute).to_string_lossy().into_owned();
+    if std::fs::write(&absolute_path, gain_bytes).is_err() {
+        free_path(features, absolute);
+        return Lv2StateStatus::ErrUnknown;
+    }
+
+    let abstract_path = abstract_fn(map.handle, absolute);
+    if abstract_path.is_null() {
+        free_path(features, absolute);
+        return Lv2StateStatus::ErrUnknown;
+    }
+    let path_value = CStr::from_ptr(abstract_path).to_bytes_with_nul();
+    let status = store(
+        handle,
+        file_key,
+        path_value.as_ptr() as *const c_void,
+        path_value.len(),
+        atom_path,
+        STATE_FLAGS,
+    );
+    free_path(features, abstract_path);
+    free_path(features, absolute);
+    status
+}
+
+/// Restore the gain from the state file, falling back to the float property.
+///
+/// # Safety
+/// `instance` must be a live handle from `instantiate`; `retrieve` and
+/// `features` must be valid for the duration of the call.
+unsafe extern "C" fn state_restore(
+    instance: Lv2Handle,
+    retrieve: Lv2StateRetrieveFn,
+    handle: *mut c_void,
+    _flags: u32,
+    features: *const *const Lv2Feature,
+) -> Lv2StateStatus {
+    if instance.is_null() {
+        return Lv2StateStatus::ErrUnknown;
+    }
+    let state = &mut *(instance as *mut PluginState);
+
+    if let Some(gain) = gain_from_state_file(features, retrieve, handle) {
+        state.saved_gain = Some(gain);
+        return Lv2StateStatus::Success;
+    }
+
+    let Some(gain_key) = map_uri(features, GAIN_KEY_URI) else {
+        return Lv2StateStatus::ErrNoFeature;
+    };
+    let Some(atom_float) = map_uri(features, ATOM_FLOAT_URI) else {
+        return Lv2StateStatus::ErrNoFeature;
+    };
+    let (value, size, type_) = retrieve_value(retrieve, handle, gain_key);
+    if value.is_null() || size != 4 || type_ != atom_float {
+        return Lv2StateStatus::ErrNoProperty;
+    }
+    let bytes = std::slice::from_raw_parts(value as *const u8, 4);
+    state.saved_gain = Some(f32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]));
+    Lv2StateStatus::Success
+}
 
 /// Verify the host feature array and URID ABI before accepting instantiation.
 ///
 /// # Safety
 /// `features` must be a valid null-terminated array of `LV2_Feature` pointers.
 unsafe fn features_are_valid(features: *const *const Lv2Feature) -> bool {
-    if features.is_null() {
-        return false;
-    }
-
-    let mut map: Option<*const Lv2UridMap> = None;
-    let mut unmap: Option<*const Lv2UridUnmap> = None;
-    let mut index = 0usize;
-    loop {
-        let feature = *features.add(index);
-        if feature.is_null() {
-            break;
-        }
-        let uri = (*feature).uri;
-        if uri.is_null() {
-            return false;
-        }
-        let uri = CStr::from_ptr(uri).to_bytes();
-        if uri == &MAP_URI[..MAP_URI.len() - 1] {
-            if (*feature).data.is_null() {
-                return false;
-            }
-            map = Some((*feature).data as *const Lv2UridMap);
-        } else if uri == &UNMAP_URI[..UNMAP_URI.len() - 1] {
-            if (*feature).data.is_null() {
-                return false;
-            }
-            unmap = Some((*feature).data as *const Lv2UridUnmap);
-        }
-        index += 1;
-    }
-
-    let map = match map {
-        Some(map) => map,
-        None => return false,
+    let map = match feature_data(features, MAP_URI) {
+        Some(map) if !map.is_null() => map as *const Lv2UridMap,
+        _ => return false,
     };
-    let unmap = match unmap {
-        Some(unmap) => unmap,
-        None => return false,
+    let unmap = match feature_data(features, UNMAP_URI) {
+        Some(unmap) if !unmap.is_null() => unmap as *const Lv2UridUnmap,
+        _ => return false,
     };
+
     let map_fn = match (*map).map {
         Some(map) => map,
         None => return false,
@@ -99,7 +436,7 @@ unsafe fn features_are_valid(features: *const *const Lv2Feature) -> bool {
     if mapped.is_null() {
         return false;
     }
-    CStr::from_ptr(mapped).to_bytes() == &PROBE_URI[..PROBE_URI.len() - 1]
+    CStr::from_ptr(mapped).to_bytes() == expected_uri(PROBE_URI)
 }
 
 /// # Safety
@@ -120,6 +457,7 @@ unsafe extern "C" fn instantiate(
         gain: std::ptr::null_mut(),
         latency: std::ptr::null_mut(),
         activated: false,
+        saved_gain: None,
     })) as Lv2Handle
 }
 
@@ -162,11 +500,7 @@ unsafe extern "C" fn run(handle: Lv2Handle, sample_count: u32) {
         return;
     }
 
-    let gain = if state.gain.is_null() {
-        DEFAULT_GAIN
-    } else {
-        *state.gain
-    };
+    let gain = effective_gain(state);
     if !state.latency.is_null() {
         *state.latency = LATENCY_FRAMES;
     }

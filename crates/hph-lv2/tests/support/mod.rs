@@ -5,6 +5,7 @@ use std::fs;
 use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const PLUGIN_URI: &str = "http://hph.example.org/lv2/step1#instance";
 
@@ -75,30 +76,44 @@ fn profile_dirs() -> Vec<PathBuf> {
 fn built_library() -> Result<PathBuf, Box<dyn std::error::Error>> {
     let name = library_name();
     let mut searched = Vec::new();
+    let mut newest: Option<(SystemTime, PathBuf)> = None;
 
     for profile in profile_dirs() {
-        let candidates = [profile.join(name), profile.join("deps").join(name)];
-
-        for candidate in candidates {
-            searched.push(candidate.clone());
-            if candidate.is_file() {
-                return Ok(candidate);
-            }
-        }
+        let mut candidates = vec![profile.join(name), profile.join("deps").join(name)];
 
         // A dev-dependency cdylib is emitted under the dependency's build
         // directory rather than at the profile root. A clean CI checkout has
-        // no top-level artifact from an explicit `cargo build -p`.
+        // no top-level artifact from an explicit `cargo build -p`, while a
+        // local checkout can accumulate several hashed output directories.
         let build_root = profile.join("build").join("hph-lv2-test-plugin");
         if let Ok(entries) = fs::read_dir(&build_root) {
-            for entry in entries.flatten() {
-                let candidate = entry.path().join("out").join(name);
-                searched.push(candidate.clone());
-                if candidate.is_file() {
-                    return Ok(candidate);
-                }
+            candidates.extend(
+                entries
+                    .flatten()
+                    .map(|entry| entry.path().join("out").join(name)),
+            );
+        }
+
+        for candidate in candidates {
+            searched.push(candidate.clone());
+            let Ok(metadata) = candidate.metadata() else {
+                continue;
+            };
+            if !metadata.is_file() {
+                continue;
+            }
+            let modified = metadata.modified().unwrap_or(UNIX_EPOCH);
+            if newest
+                .as_ref()
+                .is_none_or(|(newest_modified, _)| modified > *newest_modified)
+            {
+                newest = Some((modified, candidate));
             }
         }
+    }
+
+    if let Some((_, path)) = newest {
+        return Ok(path);
     }
 
     let searched = searched
@@ -146,11 +161,14 @@ pub fn temp_bundle(
             "@prefix lv2: <http://lv2plug.in/ns/lv2core#> .\n\
              @prefix doap: <http://usefulinc.com/ns/doap#> .\n\
              @prefix urid: <http://lv2plug.in/ns/ext/urid#> .\n\
+             @prefix state: <http://lv2plug.in/ns/ext/state#> .\n\
+             @prefix atom: <http://lv2plug.in/ns/ext/atom#> .\n\
              \n\
              <{PLUGIN_URI}>\n\
              \x20   a lv2:Plugin ;\n\
              \x20   doap:name \"Phase 3 Live Instance Test\" ;\n\
              \x20   lv2:requiredFeature {required_features} ;\n\
+             \x20   lv2:extensionData state:Interface ;\n\
              \x20   lv2:minorVersion 1 ;\n\
              \x20   lv2:microVersion 0 ;\n\
              \x20   lv2:port [\n\
