@@ -163,6 +163,7 @@ pub fn temp_bundle(
              @prefix urid: <http://lv2plug.in/ns/ext/urid#> .\n\
              @prefix state: <http://lv2plug.in/ns/ext/state#> .\n\
              @prefix atom: <http://lv2plug.in/ns/ext/atom#> .\n\
+             @prefix midi: <http://lv2plug.in/ns/ext/midi#> .\n\
              \n\
              <{PLUGIN_URI}>\n\
              \x20   a lv2:Plugin ;\n\
@@ -198,6 +199,22 @@ pub fn temp_bundle(
              \x20       lv2:symbol \"latency\" ;\n\
              \x20       lv2:name \"Latency\" ;\n\
              \x20       lv2:designation lv2:latency\n\
+             \x20   ] ;\n\
+             \x20   lv2:port [\n\
+             \x20       a lv2:InputPort , lv2:AtomPort ;\n\
+             \x20       lv2:index 4 ;\n\
+             \x20       lv2:symbol \"midiIn\" ;\n\
+             \x20       lv2:name \"MIDI In\" ;\n\
+             \x20       atom:bufferType atom:Sequence ;\n\
+             \x20       atom:supports midi:MidiEvent\n\
+             \x20   ] ;\n\
+             \x20   lv2:port [\n\
+             \x20       a lv2:OutputPort , lv2:AtomPort ;\n\
+             \x20       lv2:index 5 ;\n\
+             \x20       lv2:symbol \"midiOut\" ;\n\
+             \x20       lv2:name \"MIDI Out\" ;\n\
+             \x20       atom:bufferType atom:Sequence ;\n\
+             \x20       atom:supports midi:MidiEvent\n\
              \x20   ] ;\n\
              \x20   lv2:binary <{binary_uri}> .\n"
         ),

@@ -1,23 +1,24 @@
 //! Minimal native LV2 plugin used by `hph-lv2` live-instance tests.
 //!
 //! It checks the URID feature ABI, then exposes one audio input, one audio
-//! output, one gain control port, and one latency control port. `run()`
-//! multiplies input samples by the connected control value and reports a fixed
-//! latency so host parameter and latency routing can be verified with real
-//! `lilv`.
+//! output, one gain control port, one latency control port, and MIDI input and
+//! output atom ports. `run()` multiplies input samples by the connected control
+//! value, copies the input atom sequence to the output sequence, and reports a
+//! fixed latency so host parameter, MIDI, and latency routing can be verified
+//! with real `lilv`.
 //!
 //! The state extension stores the effective gain both as a POD property and as
 //! a file created through `state#makePath`. Restoring the file (or, when no
 //! path property exists, the POD property) overrides the gain port value so
-//! host-side state transport can be observed through audio output. Event ports
-//! remain out of scope.
+//! host-side state transport can be observed through audio output.
 
 use hph_lv2_sys::{
-    Lv2Descriptor, Lv2Feature, Lv2Handle, Lv2StateFreePath, Lv2StateInterface, Lv2StateMakePath,
-    Lv2StateMapPath, Lv2StateRetrieveFn, Lv2StateStatus, Lv2StateStoreFn, Lv2UridMap, Lv2UridUnmap,
-    LV2_STATE_IS_POD, LV2_STATE_IS_PORTABLE,
+    Lv2Atom, Lv2AtomSequence, Lv2Descriptor, Lv2Feature, Lv2Handle, Lv2StateFreePath,
+    Lv2StateInterface, Lv2StateMakePath, Lv2StateMapPath, Lv2StateRetrieveFn, Lv2StateStatus,
+    Lv2StateStoreFn, Lv2UridMap, Lv2UridUnmap, LV2_STATE_IS_POD, LV2_STATE_IS_PORTABLE,
 };
 use std::ffi::{c_char, c_void, CStr, CString};
+use std::mem::size_of;
 
 const PLUGIN_URI: &[u8] = b"http://hph.example.org/lv2/step1#instance\0";
 const MAP_URI: &[u8] = b"http://lv2plug.in/ns/ext/urid#map\0";
@@ -35,14 +36,58 @@ const GAIN_FILE_NAME: &[u8] = b"gain.txt\0";
 const STATE_FLAGS: u32 = LV2_STATE_IS_POD | LV2_STATE_IS_PORTABLE;
 const DEFAULT_GAIN: f32 = 0.5;
 const LATENCY_FRAMES: f32 = 64.0;
+/// Matches the host's per-port atom sequence buffer size.
+const ATOM_BUFFER_BYTES: usize = 32 * 1024;
+const ATOM_HEADER_BYTES: usize = size_of::<Lv2Atom>();
+const SEQUENCE_HEADER_BYTES: usize = size_of::<Lv2AtomSequence>();
 
 struct PluginState {
     input: *mut f32,
     output: *mut f32,
     gain: *mut f32,
     latency: *mut f32,
+    midi_in: *mut u8,
+    midi_out: *mut u8,
     activated: bool,
     saved_gain: Option<f32>,
+}
+
+/// Copy the input atom sequence buffer to the output buffer.
+///
+/// The host prepares both ports with valid `atom:Sequence` headers, so echoing
+/// the complete atom preserves event timestamps, payload types, and alignment.
+///
+/// # Safety
+/// `input` and `output` must each point to at least `ATOM_BUFFER_BYTES` readable
+/// and writable bytes respectively, and the buffers must not overlap.
+unsafe fn echo_atom_sequence(input: *const u8, output: *mut u8) {
+    if input.is_null() || output.is_null() || input == output {
+        return;
+    }
+
+    let atom_size = std::ptr::read_unaligned(input as *const u32) as usize;
+    let Some(total) = atom_size.checked_add(ATOM_HEADER_BYTES) else {
+        return;
+    };
+    if !(SEQUENCE_HEADER_BYTES..=ATOM_BUFFER_BYTES).contains(&total) {
+        return;
+    }
+
+    let input_type = std::ptr::read_unaligned(input.add(4) as *const u32);
+    let output_type = std::ptr::read_unaligned(output.add(4) as *const u32);
+    if input_type == 0 || input_type != output_type {
+        return;
+    }
+
+    let input_start = input as usize;
+    let output_start = output as usize;
+    let input_end = input_start.saturating_add(total);
+    let output_end = output_start.saturating_add(total);
+    if input_start < output_end && output_start < input_end {
+        return;
+    }
+
+    std::ptr::copy_nonoverlapping(input, output, total);
 }
 
 static STATE_INTERFACE: Lv2StateInterface = Lv2StateInterface {
@@ -456,6 +501,8 @@ unsafe extern "C" fn instantiate(
         output: std::ptr::null_mut(),
         gain: std::ptr::null_mut(),
         latency: std::ptr::null_mut(),
+        midi_in: std::ptr::null_mut(),
+        midi_out: std::ptr::null_mut(),
         activated: false,
         saved_gain: None,
     })) as Lv2Handle
@@ -474,6 +521,8 @@ unsafe extern "C" fn connect_port(handle: Lv2Handle, port: u32, data: *mut c_voi
         1 => state.output = data as *mut f32,
         2 => state.gain = data as *mut f32,
         3 => state.latency = data as *mut f32,
+        4 => state.midi_in = data as *mut u8,
+        5 => state.midi_out = data as *mut u8,
         _ => {}
     }
 }
@@ -490,7 +539,8 @@ unsafe extern "C" fn activate(handle: Lv2Handle) {
 /// `handle` must be an activated handle returned by `instantiate`, with both
 /// audio ports connected to buffers of at least `sample_count` frames. If no
 /// gain control port is connected, `DEFAULT_GAIN` is used. When a latency
-/// control port is connected, `LATENCY_FRAMES` is written to it.
+/// control port is connected, `LATENCY_FRAMES` is written to it. Connected atom
+/// ports must use buffers of at least `ATOM_BUFFER_BYTES` bytes.
 unsafe extern "C" fn run(handle: Lv2Handle, sample_count: u32) {
     if handle.is_null() {
         return;
@@ -509,6 +559,7 @@ unsafe extern "C" fn run(handle: Lv2Handle, sample_count: u32) {
     for (dst, src) in output.iter_mut().zip(input) {
         *dst = *src * gain;
     }
+    echo_atom_sequence(state.midi_in, state.midi_out);
 }
 
 /// # Safety
