@@ -7,6 +7,7 @@
 
 pub mod bundle;
 pub(crate) mod discovery;
+pub(crate) mod events;
 #[cfg_attr(
     not(all(
         feature = "system-lilv",
