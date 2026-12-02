@@ -117,6 +117,55 @@ pub struct Lv2UridUnmap {
     pub unmap: Option<unsafe extern "C" fn(handle: *mut c_void, urid: Lv2Urid) -> *const c_char>,
 }
 
+/// `LV2_MIDI_MSG_NOTE_OFF` from `lv2/midi/midi.h`.
+pub const LV2_MIDI_MSG_NOTE_OFF: u8 = 0x80;
+/// `LV2_MIDI_MSG_NOTE_ON` from `lv2/midi/midi.h`.
+pub const LV2_MIDI_MSG_NOTE_ON: u8 = 0x90;
+/// `LV2_MIDI_MSG_CONTROLLER` from `lv2/midi/midi.h`.
+pub const LV2_MIDI_MSG_CONTROLLER: u8 = 0xB0;
+/// `LV2_MIDI_MSG_SYSTEM_EXCLUSIVE` from `lv2/midi/midi.h`.
+pub const LV2_MIDI_MSG_SYSTEM_EXCLUSIVE: u8 = 0xF0;
+
+/// ABI mirror of `LV2_Atom` from `lv2/atom/atom.h`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Lv2Atom {
+    pub size: u32,
+    pub type_: u32,
+}
+
+/// ABI mirror of `LV2_Atom_Sequence_Body` from `lv2/atom/atom.h`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Lv2AtomSequenceBody {
+    pub unit: u32,
+    pub pad: u32,
+}
+
+/// ABI mirror of the `LV2_Atom_Event.time` union from `lv2/atom/atom.h`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub union Lv2AtomEventTime {
+    pub frames: i64,
+    pub beats: f64,
+}
+
+/// ABI mirror of `LV2_Atom_Event` from `lv2/atom/atom.h`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Lv2AtomEvent {
+    pub time: Lv2AtomEventTime,
+    pub body: Lv2Atom,
+}
+
+/// ABI mirror of `LV2_Atom_Sequence` from `lv2/atom/atom.h`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Lv2AtomSequence {
+    pub atom: Lv2Atom,
+    pub body: Lv2AtomSequenceBody,
+}
+
 /// Opaque state handle from `lv2/state/state.h`.
 pub type Lv2StateHandle = *mut c_void;
 pub type Lv2StateFreePathHandle = *mut c_void;
@@ -313,6 +362,26 @@ extern "C" {
 mod tests {
     use super::*;
     use std::mem::{offset_of, size_of};
+
+    #[test]
+    fn atom_abi_layouts() {
+        assert_eq!(size_of::<Lv2Atom>(), 8);
+        assert_eq!(offset_of!(Lv2Atom, type_), 4);
+        assert_eq!(size_of::<Lv2AtomSequenceBody>(), 8);
+        assert_eq!(size_of::<Lv2AtomEventTime>(), 8);
+        assert_eq!(size_of::<Lv2AtomEvent>(), 16);
+        assert_eq!(offset_of!(Lv2AtomEvent, body), 8);
+        assert_eq!(size_of::<Lv2AtomSequence>(), 16);
+        assert_eq!(offset_of!(Lv2AtomSequence, body), 8);
+    }
+
+    #[test]
+    fn midi_message_values_match_header() {
+        assert_eq!(LV2_MIDI_MSG_NOTE_OFF, 0x80);
+        assert_eq!(LV2_MIDI_MSG_NOTE_ON, 0x90);
+        assert_eq!(LV2_MIDI_MSG_CONTROLLER, 0xB0);
+        assert_eq!(LV2_MIDI_MSG_SYSTEM_EXCLUSIVE, 0xF0);
+    }
 
     #[test]
     fn state_flag_values_match_header() {
