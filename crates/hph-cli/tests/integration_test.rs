@@ -284,3 +284,116 @@ fn hph_render_applies_lv2_param_event() {
         .unwrap_or_else(|| panic!("missing rt_allocs.alloc_calls in render JSON: {stdout}"));
     assert_eq!(alloc_calls, 0, "unexpected RT allocations: {stdout}");
 }
+
+#[cfg(all(
+    feature = "lv2",
+    any(target_os = "linux", target_os = "macos", target_os = "windows")
+))]
+#[test]
+fn hph_validate_exercises_lv2_state() {
+    let bundle = match lv2_support::temp_bundle(None) {
+        Ok(bundle) => bundle,
+        Err(err) => panic!("failed to create LV2 test bundle: {err}"),
+    };
+
+    let output = match std::process::Command::new(env!("CARGO_BIN_EXE_hph"))
+        .arg("--json")
+        .arg("validate")
+        .arg(&bundle.dir)
+        .arg("--id")
+        .arg(lv2_support::PLUGIN_URI)
+        .output()
+    {
+        Ok(output) => output,
+        Err(err) => panic!("failed to run hph validate: {err}"),
+    };
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "hph validate failed: {}\n{stdout}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let report: serde_json::Value = match serde_json::from_str(&stdout) {
+        Ok(report) => report,
+        Err(err) => panic!("hph validate emitted invalid JSON: {err}\n{stdout}"),
+    };
+    let state_check = report
+        .get("checks")
+        .and_then(serde_json::Value::as_array)
+        .and_then(|checks| {
+            checks.iter().find(|check| {
+                check.get("category").and_then(serde_json::Value::as_str)
+                    == Some("State & Determinism")
+            })
+        })
+        .unwrap_or_else(|| panic!("missing state check in validate JSON: {stdout}"));
+    assert_eq!(
+        state_check
+            .get("passed")
+            .and_then(serde_json::Value::as_bool),
+        Some(true),
+        "LV2 state validation did not pass: {stdout}"
+    );
+    let details = state_check
+        .get("details")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_else(|| panic!("missing state check details: {stdout}"));
+    assert!(
+        details.contains("State bytes:") && !details.contains("State bytes: 0"),
+        "LV2 state validation did not exercise saved state: {details}"
+    );
+}
+
+#[cfg(all(
+    feature = "lv2",
+    any(target_os = "linux", target_os = "macos", target_os = "windows")
+))]
+#[test]
+fn hph_fuzz_exercises_lv2_state_corruption() {
+    let bundle = match lv2_support::temp_bundle(None) {
+        Ok(bundle) => bundle,
+        Err(err) => panic!("failed to create LV2 test bundle: {err}"),
+    };
+
+    let output = match std::process::Command::new(env!("CARGO_BIN_EXE_hph"))
+        .arg("--json")
+        .arg("fuzz")
+        .arg(&bundle.dir)
+        .arg("--id")
+        .arg(lv2_support::PLUGIN_URI)
+        .arg("--iterations")
+        .arg("120")
+        .arg("--corrupt-state")
+        .output()
+    {
+        Ok(output) => output,
+        Err(err) => panic!("failed to run hph fuzz: {err}"),
+    };
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "hph fuzz failed: {}\n{stdout}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let report: serde_json::Value = match serde_json::from_str(&stdout) {
+        Ok(report) => report,
+        Err(err) => panic!("hph fuzz emitted invalid JSON: {err}\n{stdout}"),
+    };
+    assert_eq!(
+        report.get("passed").and_then(serde_json::Value::as_bool),
+        Some(true),
+        "LV2 fuzz report did not pass: {stdout}"
+    );
+    let mutations = report
+        .get("state_mutations_tested")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or_else(|| panic!("missing state mutations in fuzz JSON: {stdout}"));
+    assert!(
+        mutations > 0,
+        "LV2 fuzz did not exercise corrupt state loads: {stdout}"
+    );
+}
