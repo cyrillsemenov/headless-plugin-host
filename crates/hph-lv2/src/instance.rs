@@ -8,8 +8,8 @@
 use crate::discovery::{DiscoveredPlugin, InstantiatedPlugin};
 use crate::uri;
 use hph_core::{
-    AudioPortInfo, ExtensionProbeResult, HostError, HostResult, ParamFlags, ParamInfo,
-    PluginContractChecks, PluginDescriptorInfo, PluginGui, PluginInstance, ProcessEvent,
+    AudioPortInfo, ExtensionProbeResult, HostError, HostResult, NotePortInfo, ParamFlags,
+    ParamInfo, PluginContractChecks, PluginDescriptorInfo, PluginGui, PluginInstance, ProcessEvent,
     ProcessStatus,
 };
 use std::ffi::c_void;
@@ -232,8 +232,20 @@ impl PluginInstance for Lv2PluginInstance {
             .collect()
     }
 
-    fn note_ports(&self) -> Vec<hph_core::NotePortInfo> {
-        Vec::new()
+    fn note_ports(&self) -> Vec<NotePortInfo> {
+        self.plugin
+            .ports
+            .iter()
+            .filter(|port| port.is_atom && port.supports_midi)
+            .map(|port| NotePortInfo {
+                id: port.index,
+                index: port.index,
+                name: port.name.clone(),
+                is_input: port.is_input,
+                supported_dialects: 1,
+                preferred_dialect: 1,
+            })
+            .collect()
     }
 
     fn params(&self) -> Vec<ParamInfo> {
@@ -553,6 +565,23 @@ mod tests {
         )
     }
 
+    fn atom_port(index: u32, is_input: bool, supports_midi: bool) -> DiscoveredPort {
+        DiscoveredPort {
+            index,
+            symbol: format!("atom{index}"),
+            name: format!("Atom {index}"),
+            is_input,
+            is_audio: false,
+            is_control: false,
+            is_cv: false,
+            is_atom: true,
+            supports_midi,
+            default: None,
+            min: None,
+            max: None,
+        }
+    }
+
     fn param_event(param_id: u32, value: f64) -> ProcessEvent {
         ProcessEvent::ParamValue {
             sample_offset: 0,
@@ -579,6 +608,35 @@ mod tests {
         assert_eq!(params[0].default_value, 0.25);
         assert!(params[0].flags.is_automatable);
         assert_eq!(inst.get_param_value(2), Some(0.25));
+    }
+
+    #[test]
+    fn note_ports_include_only_midi_capable_atom_ports() {
+        let mut inst = instance();
+        inst.plugin.ports.push(atom_port(4, true, true));
+        inst.plugin.ports.push(atom_port(5, false, true));
+        inst.plugin.ports.push(atom_port(6, true, false));
+        let mut non_atom = atom_port(7, true, true);
+        non_atom.is_atom = false;
+        inst.plugin.ports.push(non_atom);
+
+        let ports = inst.note_ports();
+        assert_eq!(ports.len(), 2);
+
+        assert_eq!(ports[0].id, 4);
+        assert_eq!(ports[0].index, 4);
+        assert_eq!(ports[0].name, "Atom 4");
+        assert!(ports[0].is_input);
+        assert_eq!(ports[0].supported_dialects, 1);
+        assert_eq!(ports[0].preferred_dialect, 1);
+
+        assert_eq!(ports[1].id, 5);
+        assert!(!ports[1].is_input);
+    }
+
+    #[test]
+    fn note_ports_are_empty_without_midi_atom_ports() {
+        assert!(instance().note_ports().is_empty());
     }
 
     #[test]
