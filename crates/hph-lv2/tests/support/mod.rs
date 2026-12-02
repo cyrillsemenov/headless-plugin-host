@@ -201,7 +201,7 @@ pub fn temp_bundle(
              \x20       lv2:designation lv2:latency\n\
              \x20   ] ;\n\
              \x20   lv2:port [\n\
-             \x20       a lv2:InputPort , lv2:AtomPort ;\n\
+             \x20       a lv2:InputPort , atom:AtomPort ;\n\
              \x20       lv2:index 4 ;\n\
              \x20       lv2:symbol \"midiIn\" ;\n\
              \x20       lv2:name \"MIDI In\" ;\n\
@@ -209,7 +209,7 @@ pub fn temp_bundle(
              \x20       atom:supports midi:MidiEvent\n\
              \x20   ] ;\n\
              \x20   lv2:port [\n\
-             \x20       a lv2:OutputPort , lv2:AtomPort ;\n\
+             \x20       a lv2:OutputPort , atom:AtomPort ;\n\
              \x20       lv2:index 5 ;\n\
              \x20       lv2:symbol \"midiOut\" ;\n\
              \x20       lv2:name \"MIDI Out\" ;\n\
