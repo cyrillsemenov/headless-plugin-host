@@ -131,6 +131,10 @@ fn base64_encode(bytes: &[u8]) -> String {
     out
 }
 
+fn note_input_port(instance: &dyn PluginInstance) -> u16 {
+    instance.note_input_port().unwrap_or(0)
+}
+
 fn is_instrument_plugin(instance: &dyn PluginInstance, in_ch: usize) -> bool {
     let has_note_in = instance.note_ports().iter().any(|p| p.is_input);
     if !has_note_in {
@@ -176,9 +180,10 @@ pub fn measure_trace_snapshot(
             .iter()
             .any(|e| matches!(e, ProcessEvent::NoteOn { .. }))
     {
+        let port_index = note_input_port(instance);
         inst_events.push(ProcessEvent::NoteOn {
             sample_offset: 0,
-            port_index: 0,
+            port_index,
             channel: 0,
             key: inst_key,
             note_id: 1,
@@ -406,10 +411,11 @@ fn measure_multibus_and_sidechain(
         } else {
             std::slice::from_ref(&inst_key)
         };
+        let port_index = note_input_port(instance);
         for (idx, &k) in keys.iter().enumerate() {
             probe_events.push(ProcessEvent::NoteOn {
                 sample_offset: 0,
-                port_index: 0,
+                port_index,
                 channel: 0,
                 key: k,
                 note_id: (idx + 1) as i32,
@@ -686,6 +692,7 @@ fn measure_instrument_sweep_matrix(
     let mut max_vel_dr_db = 0.0f64;
     let mut tilt_sum = 0.0f64;
     let mut tilt_count = 0usize;
+    let port_index = note_input_port(instance);
 
     for &(note_name, midi_key) in register_specs {
         let nominal_freq_hz = 440.0 * 2.0f64.powf(((midi_key as f64) - 69.0) / 12.0);
@@ -704,7 +711,7 @@ fn measure_instrument_sweep_matrix(
             let mut evs = base_events.to_vec();
             evs.push(ProcessEvent::NoteOn {
                 sample_offset: 0,
-                port_index: 0,
+                port_index,
                 channel: 0,
                 key: midi_key,
                 note_id: (midi_key as i32) * 10 + ((vel * 100.0) as i32),
@@ -968,7 +975,7 @@ pub fn generate_plugin_datasheet(
     {
         tt_events.push(ProcessEvent::NoteOn {
             sample_offset: 0,
-            port_index: 0,
+            port_index: note_input_port(instance),
             channel: 0,
             key: inst_key,
             note_id: 1,
@@ -1013,9 +1020,10 @@ pub fn generate_plugin_datasheet(
             .any(|e| matches!(e, ProcessEvent::NoteOn { .. }))
     {
         let gate_len = ((0.05 * sample_rate).round() as u32).max(512);
+        let port_index = note_input_port(instance);
         imp_events.push(ProcessEvent::NoteOn {
             sample_offset: 0,
-            port_index: 0,
+            port_index,
             channel: 0,
             key: inst_key,
             note_id: 1,
@@ -1023,7 +1031,7 @@ pub fn generate_plugin_datasheet(
         });
         imp_events.push(ProcessEvent::NoteOff {
             sample_offset: gate_len,
-            port_index: 0,
+            port_index,
             channel: 0,
             key: inst_key,
             note_id: 1,

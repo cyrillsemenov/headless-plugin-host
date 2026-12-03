@@ -13,6 +13,9 @@ pub fn process_audio_stream(
     let mut out_channels = vec![vec![0.0f32; num_frames]; num_out_channels.max(1)];
     let mut all_out_events = Vec::new();
     let mut total_rt_allocs = RtAllocStats::default();
+    // Reused across blocks so plugins that emit MIDI events do not allocate
+    // inside the real-time guard. Reserve enough for the whole event batch.
+    let mut block_out_events = Vec::with_capacity(events.len().max(8));
 
     let mut pos = 0;
     let blk = block_size.max(1);
@@ -113,7 +116,6 @@ pub fn process_audio_stream(
             })
             .collect();
 
-        let mut block_out_events = Vec::new();
         let mut proc_bufs = AudioProcessBuffers {
             inputs: &in_slices,
             outputs: &mut out_slices,
@@ -122,6 +124,7 @@ pub fn process_audio_stream(
         };
 
         let (res, rt_stats) = with_rt_alloc_guard(|| {
+            block_out_events.clear();
             plugin.process(&mut proc_bufs, &block_events, &mut block_out_events)
         });
         res?;
@@ -130,7 +133,7 @@ pub fn process_audio_stream(
         total_rt_allocs.free_calls += rt_stats.free_calls;
         total_rt_allocs.bytes_allocated += rt_stats.bytes_allocated;
 
-        all_out_events.extend(block_out_events);
+        all_out_events.append(&mut block_out_events);
         pos += frames;
     }
 

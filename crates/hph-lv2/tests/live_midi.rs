@@ -103,6 +103,8 @@ fn lv2_reports_midi_note_ports_and_midi_probe() -> Result<(), Box<dyn std::error
     assert_eq!(midi_out.supported_dialects, 1);
     assert_eq!(midi_out.preferred_dialect, 1);
 
+    assert_eq!(instance.note_input_port(), Some(MIDI_IN_PORT as u16));
+
     let probes = instance.probe_extensions();
     assert!(probes
         .iter()

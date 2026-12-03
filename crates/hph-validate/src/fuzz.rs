@@ -49,7 +49,7 @@ pub fn run_fuzz_torture(plugin: &mut dyn PluginInstance, config: &FuzzConfig) ->
         .into_iter()
         .filter(|p| !p.flags.is_readonly)
         .collect();
-    let has_note_in = plugin.note_ports().iter().any(|p| p.is_input);
+    let note_in_port = plugin.note_input_port();
 
     let mut rng = SplitMix64::new(config.seed);
     let max_blk = config.max_block_size.clamp(16, 4096);
@@ -231,28 +231,30 @@ pub fn run_fuzz_torture(plugin: &mut dyn PluginInstance, config: &FuzzConfig) ->
             }
         }
 
-        if has_note_in && rng.next_usize(2) == 0 {
-            let key = (rng.next_usize(108) + 12) as i16;
-            let vel = rng.next_f64_unit();
-            let on_off = rng.next_usize(blk) as u32;
+        if let Some(port_index) = note_in_port {
             if rng.next_usize(2) == 0 {
-                events.push(ProcessEvent::NoteOn {
-                    sample_offset: on_off,
-                    port_index: 0,
-                    channel: 0,
-                    key,
-                    note_id: -1,
-                    velocity: vel,
-                });
-            } else {
-                events.push(ProcessEvent::NoteOff {
-                    sample_offset: on_off,
-                    port_index: 0,
-                    channel: 0,
-                    key,
-                    note_id: -1,
-                    velocity: vel,
-                });
+                let key = (rng.next_usize(108) + 12) as i16;
+                let vel = rng.next_f64_unit();
+                let on_off = rng.next_usize(blk) as u32;
+                if rng.next_usize(2) == 0 {
+                    events.push(ProcessEvent::NoteOn {
+                        sample_offset: on_off,
+                        port_index,
+                        channel: 0,
+                        key,
+                        note_id: -1,
+                        velocity: vel,
+                    });
+                } else {
+                    events.push(ProcessEvent::NoteOff {
+                        sample_offset: on_off,
+                        port_index,
+                        channel: 0,
+                        key,
+                        note_id: -1,
+                        velocity: vel,
+                    });
+                }
             }
         }
 
@@ -263,7 +265,9 @@ pub fn run_fuzz_torture(plugin: &mut dyn PluginInstance, config: &FuzzConfig) ->
         let in_slices: Vec<&[f32]> = in_bufs.iter().map(|c| c.as_slice()).collect();
         let mut out_slices: Vec<&mut [f32]> =
             out_bufs.iter_mut().map(|c| c.as_mut_slice()).collect();
-        let mut out_events = Vec::new();
+        // Pre-reserve outside the real-time guard so MIDI output decoding does
+        // not allocate while the plugin is processing.
+        let mut out_events = Vec::with_capacity(events.len().max(8));
         let mut proc_bufs = AudioProcessBuffers {
             inputs: &in_slices,
             outputs: &mut out_slices,

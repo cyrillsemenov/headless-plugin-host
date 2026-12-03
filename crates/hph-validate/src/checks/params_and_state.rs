@@ -107,18 +107,19 @@ pub fn check_state_and_reset_determinism(
         n_frames,
     );
     let in_bufs = vec![stim; in_ch];
-    let note_events = if plugin.note_ports().iter().any(|port| port.is_input) {
-        vec![ProcessEvent::NoteOn {
-            sample_offset: 0,
-            port_index: 0,
-            channel: 0,
-            key: 60,
-            note_id: 1,
-            velocity: 0.8,
-        }]
-    } else {
-        Vec::new()
-    };
+    let note_events = plugin
+        .note_input_port()
+        .map(|port_index| {
+            vec![ProcessEvent::NoteOn {
+                sample_offset: 0,
+                port_index,
+                channel: 0,
+                key: 60,
+                note_id: 1,
+                velocity: 0.8,
+            }]
+        })
+        .unwrap_or_default();
 
     if let Err(e) = plugin.activate(sample_rate, 1, 4096) {
         passed = false;

@@ -290,6 +290,145 @@ fn hph_render_applies_lv2_param_event() {
     any(target_os = "linux", target_os = "macos", target_os = "windows")
 ))]
 #[test]
+fn hph_inspect_reports_lv2_midi_note_ports() {
+    let bundle = match lv2_support::temp_bundle(None) {
+        Ok(bundle) => bundle,
+        Err(err) => panic!("failed to create LV2 test bundle: {err}"),
+    };
+
+    let output = match std::process::Command::new(env!("CARGO_BIN_EXE_hph"))
+        .arg("--json")
+        .arg("inspect")
+        .arg(&bundle.dir)
+        .arg("--id")
+        .arg(lv2_support::PLUGIN_URI)
+        .output()
+    {
+        Ok(output) => output,
+        Err(err) => panic!("failed to run hph inspect: {err}"),
+    };
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "hph inspect failed: {}\n{stdout}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let report: serde_json::Value = match serde_json::from_str(&stdout) {
+        Ok(report) => report,
+        Err(err) => panic!("hph inspect emitted invalid JSON: {err}\n{stdout}"),
+    };
+    let note_ports = report
+        .get("note_ports")
+        .and_then(serde_json::Value::as_array)
+        .unwrap_or_else(|| panic!("missing note_ports in inspect JSON: {stdout}"));
+
+    let midi_in = note_ports
+        .iter()
+        .find(|port| port.get("is_input").and_then(serde_json::Value::as_bool) == Some(true))
+        .unwrap_or_else(|| panic!("missing MIDI input note port: {stdout}"));
+    assert_eq!(
+        midi_in.get("id").and_then(serde_json::Value::as_u64),
+        Some(4),
+        "unexpected MIDI input port id: {stdout}"
+    );
+    assert_eq!(
+        midi_in.get("index").and_then(serde_json::Value::as_u64),
+        Some(4),
+        "unexpected MIDI input port index: {stdout}"
+    );
+    assert_eq!(
+        midi_in
+            .get("supported_dialects")
+            .and_then(serde_json::Value::as_u64),
+        Some(1),
+        "unexpected MIDI input dialects: {stdout}"
+    );
+    assert_eq!(
+        midi_in
+            .get("preferred_dialect")
+            .and_then(serde_json::Value::as_u64),
+        Some(1),
+        "unexpected MIDI input preferred dialect: {stdout}"
+    );
+
+    let midi_out = note_ports
+        .iter()
+        .find(|port| port.get("is_input").and_then(serde_json::Value::as_bool) == Some(false))
+        .unwrap_or_else(|| panic!("missing MIDI output note port: {stdout}"));
+    assert_eq!(
+        midi_out.get("id").and_then(serde_json::Value::as_u64),
+        Some(5),
+        "unexpected MIDI output port id: {stdout}"
+    );
+    assert_eq!(
+        midi_out.get("index").and_then(serde_json::Value::as_u64),
+        Some(5),
+        "unexpected MIDI output port index: {stdout}"
+    );
+}
+
+#[cfg(all(
+    feature = "lv2",
+    any(target_os = "linux", target_os = "macos", target_os = "windows")
+))]
+#[test]
+fn hph_render_dispatches_lv2_note_event() {
+    let bundle = match lv2_support::temp_bundle(None) {
+        Ok(bundle) => bundle,
+        Err(err) => panic!("failed to create LV2 test bundle: {err}"),
+    };
+
+    let output = match std::process::Command::new(env!("CARGO_BIN_EXE_hph"))
+        .arg("render")
+        .arg(&bundle.dir)
+        .arg("--id")
+        .arg(lv2_support::PLUGIN_URI)
+        .arg("--note")
+        .arg("60")
+        .arg("--duration")
+        .arg("0.05")
+        .arg("--json")
+        .output()
+    {
+        Ok(output) => output,
+        Err(err) => panic!("failed to run hph render: {err}"),
+    };
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "hph render --note failed: {}\n{stdout}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let report: serde_json::Value = match serde_json::from_str(&stdout) {
+        Ok(report) => report,
+        Err(err) => panic!("hph render emitted invalid JSON: {err}\n{stdout}"),
+    };
+    assert!(
+        report
+            .get("channels")
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(|channels| !channels.is_empty()),
+        "render --note produced no channels: {stdout}"
+    );
+    assert_eq!(
+        report
+            .get("rt_allocs")
+            .and_then(|stats| stats.get("alloc_calls"))
+            .and_then(serde_json::Value::as_u64),
+        Some(0),
+        "unexpected RT allocations: {stdout}"
+    );
+}
+
+#[cfg(all(
+    feature = "lv2",
+    any(target_os = "linux", target_os = "macos", target_os = "windows")
+))]
+#[test]
 fn hph_validate_exercises_lv2_state() {
     let bundle = match lv2_support::temp_bundle(None) {
         Ok(bundle) => bundle,
