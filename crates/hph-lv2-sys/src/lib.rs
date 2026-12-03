@@ -117,6 +117,39 @@ pub struct Lv2UridUnmap {
     pub unmap: Option<unsafe extern "C" fn(handle: *mut c_void, urid: Lv2Urid) -> *const c_char>,
 }
 
+/// `LV2_OPTIONS_INSTANCE` from `lv2/options/options.h`.
+pub const LV2_OPTIONS_INSTANCE: u32 = 0;
+
+/// ABI mirror of `LV2_Options_Option` from `lv2/options/options.h`.
+///
+/// Options are delivered to `instantiate()` through the `options#options`
+/// feature as a zero-terminated array of these values.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct Lv2OptionsOption {
+    pub context: u32,
+    pub subject: u32,
+    pub key: Lv2Urid,
+    pub size: u32,
+    pub type_: Lv2Urid,
+    pub value: *const c_void,
+}
+
+/// ABI mirror of `LV2_Options_Interface.get` from `lv2/options/options.h`.
+pub type Lv2OptionsGetFn =
+    unsafe extern "C" fn(instance: Lv2Handle, options: *mut Lv2OptionsOption) -> u32;
+
+/// ABI mirror of `LV2_Options_Interface.set` from `lv2/options/options.h`.
+pub type Lv2OptionsSetFn =
+    unsafe extern "C" fn(instance: Lv2Handle, options: *const Lv2OptionsOption) -> u32;
+
+/// ABI mirror of `LV2_Options_Interface` from `lv2/options/options.h`.
+#[repr(C)]
+pub struct Lv2OptionsInterface {
+    pub get: Option<Lv2OptionsGetFn>,
+    pub set: Option<Lv2OptionsSetFn>,
+}
+
 /// `LV2_MIDI_MSG_NOTE_OFF` from `lv2/midi/midi.h`.
 pub const LV2_MIDI_MSG_NOTE_OFF: u8 = 0x80;
 /// `LV2_MIDI_MSG_NOTE_ON` from `lv2/midi/midi.h`.
@@ -361,7 +394,7 @@ extern "C" {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::mem::{offset_of, size_of};
+    use std::mem::{align_of, offset_of, size_of};
 
     #[test]
     fn atom_abi_layouts() {
@@ -373,6 +406,36 @@ mod tests {
         assert_eq!(offset_of!(Lv2AtomEvent, body), 8);
         assert_eq!(size_of::<Lv2AtomSequence>(), 16);
         assert_eq!(offset_of!(Lv2AtomSequence, body), 8);
+    }
+
+    #[test]
+    fn options_abi_layouts() {
+        assert_eq!(LV2_OPTIONS_INSTANCE, 0);
+        assert_eq!(offset_of!(Lv2OptionsOption, context), 0);
+        assert_eq!(offset_of!(Lv2OptionsOption, subject), 4);
+        assert_eq!(offset_of!(Lv2OptionsOption, key), 8);
+        assert_eq!(offset_of!(Lv2OptionsOption, size), 12);
+        assert_eq!(offset_of!(Lv2OptionsOption, type_), 16);
+
+        let value_offset = offset_of!(Lv2OptionsOption, value);
+        assert!(value_offset >= 20);
+        assert_eq!(value_offset % align_of::<*const c_void>(), 0);
+        assert_eq!(
+            size_of::<Lv2OptionsOption>(),
+            value_offset + size_of::<*const c_void>()
+        );
+    }
+
+    #[test]
+    fn options_interface_abi_layouts() {
+        assert_eq!(
+            offset_of!(Lv2OptionsInterface, set),
+            size_of::<Option<Lv2OptionsGetFn>>()
+        );
+        assert_eq!(
+            size_of::<Lv2OptionsInterface>(),
+            size_of::<Option<Lv2OptionsGetFn>>() + size_of::<Option<Lv2OptionsSetFn>>()
+        );
     }
 
     #[test]

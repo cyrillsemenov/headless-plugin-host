@@ -26,6 +26,14 @@ pub const LV2_STATE_MAP_PATH: &str = "http://lv2plug.in/ns/ext/state#mapPath";
 pub const LV2_STATE_MAKE_PATH: &str = "http://lv2plug.in/ns/ext/state#makePath";
 pub const LV2_STATE_FREE_PATH: &str = "http://lv2plug.in/ns/ext/state#freePath";
 pub const LV2_ATOM_PATH: &str = "http://lv2plug.in/ns/ext/atom#Path";
+pub const LV2_ATOM_INT: &str = "http://lv2plug.in/ns/ext/atom#Int";
+pub const LV2_OPTIONS_NS: &str = "http://lv2plug.in/ns/ext/options#";
+pub const LV2_OPTIONS_FEATURE: &str = "http://lv2plug.in/ns/ext/options#options";
+pub const LV2_OPTIONS_INTERFACE: &str = "http://lv2plug.in/ns/ext/options#interface";
+pub const LV2_BUF_SIZE_NS: &str = "http://lv2plug.in/ns/ext/buf-size#";
+pub const LV2_BUF_SIZE_BOUNDED_BLOCK_LENGTH: &str =
+    "http://lv2plug.in/ns/ext/buf-size#boundedBlockLength";
+pub const LV2_BUF_SIZE_MAX_BLOCK_LENGTH: &str = "http://lv2plug.in/ns/ext/buf-size#maxBlockLength";
 pub const LV2_OPTIONAL_FEATURE: &str = "http://lv2plug.in/ns/lv2core#optionalFeature";
 pub const LV2_REQUIRED_FEATURE: &str = "http://lv2plug.in/ns/lv2core#requiredFeature";
 pub const DOAP_NAME: &str = "http://usefulinc.com/ns/doap#name";
@@ -71,6 +79,11 @@ mod tests {
         assert!(LV2_STATE_MAKE_PATH.starts_with(LV2_STATE_NS));
         assert!(LV2_STATE_FREE_PATH.starts_with(LV2_STATE_NS));
         assert!(LV2_ATOM_PATH.starts_with("http://lv2plug.in/ns/ext/atom#"));
+        assert!(LV2_ATOM_INT.starts_with(LV2_ATOM_NS));
+        assert!(LV2_OPTIONS_FEATURE.starts_with(LV2_OPTIONS_NS));
+        assert!(LV2_OPTIONS_INTERFACE.starts_with(LV2_OPTIONS_NS));
+        assert!(LV2_BUF_SIZE_BOUNDED_BLOCK_LENGTH.starts_with(LV2_BUF_SIZE_NS));
+        assert!(LV2_BUF_SIZE_MAX_BLOCK_LENGTH.starts_with(LV2_BUF_SIZE_NS));
         assert!(SUPPORTED_FEATURES.contains(&LV2_URID_MAP));
         assert!(SUPPORTED_FEATURES.contains(&LV2_URID_UNMAP));
         assert!(SUPPORTED_FEATURES.contains(&LV2_STATE_MAP_PATH));
