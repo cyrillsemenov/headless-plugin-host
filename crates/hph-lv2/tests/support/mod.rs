@@ -139,8 +139,10 @@ pub fn temp_bundle(
     fs::copy(built_library()?, &binary)?;
     let binary_uri = format!("file:///{}", binary.to_string_lossy().replace('\\', "/"));
     let required_features = match extra_required_feature {
-        Some(feature) => format!("urid:map , urid:unmap , <{feature}>"),
-        None => "urid:map , urid:unmap".to_string(),
+        Some(feature) => {
+            format!("urid:map , urid:unmap , opts:options , bufs:boundedBlockLength , <{feature}>")
+        }
+        None => "urid:map , urid:unmap , opts:options , bufs:boundedBlockLength".to_string(),
     };
 
     fs::write(
@@ -164,11 +166,14 @@ pub fn temp_bundle(
              @prefix state: <http://lv2plug.in/ns/ext/state#> .\n\
              @prefix atom: <http://lv2plug.in/ns/ext/atom#> .\n\
              @prefix midi: <http://lv2plug.in/ns/ext/midi#> .\n\
+             @prefix opts: <http://lv2plug.in/ns/ext/options#> .\n\
+             @prefix bufs: <http://lv2plug.in/ns/ext/buf-size#> .\n\
              \n\
              <{PLUGIN_URI}>\n\
              \x20   a lv2:Plugin ;\n\
              \x20   doap:name \"Phase 3 Live Instance Test\" ;\n\
              \x20   lv2:requiredFeature {required_features} ;\n\
+             \x20   opts:supportedOption bufs:maxBlockLength ;\n\
              \x20   lv2:extensionData state:Interface ;\n\
              \x20   lv2:minorVersion 1 ;\n\
              \x20   lv2:microVersion 0 ;\n\

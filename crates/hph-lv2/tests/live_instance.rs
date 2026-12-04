@@ -98,6 +98,59 @@ fn lv2_instance_processes_audio_and_reports_latency() -> Result<(), Box<dyn std:
 }
 
 #[test]
+fn lv2_instance_accepts_advertised_max_block_length() -> Result<(), Box<dyn std::error::Error>> {
+    let bundle_dir = temp_bundle(None)?;
+    let bundle = Lv2Bundle::load(&bundle_dir.dir)?;
+    let mut instance = bundle.create_instance(Some(PLUGIN_URI))?;
+
+    let frames = 1024;
+    let input = vec![1.0f32; frames];
+    let mut output = vec![0.0f32; frames];
+    instance.activate(48_000.0, 1, frames as u32)?;
+    instance.start_processing()?;
+    {
+        let inputs: [&[f32]; 1] = [&input];
+        let mut outputs: [&mut [f32]; 1] = [&mut output];
+        let mut buffers = AudioProcessBuffers {
+            inputs: &inputs,
+            outputs: &mut outputs,
+            num_frames: frames,
+            steady_time: 0,
+        };
+        let mut out_events = Vec::new();
+        instance.process(&mut buffers, &[], &mut out_events)?;
+    }
+    assert_eq!(output, vec![0.5f32; frames]);
+    instance.stop_processing();
+    instance.deactivate();
+
+    // Re-activating with a larger block must re-instantiate with a matching
+    // `bufs:maxBlockLength`; the test plugin refuses to run oversized blocks.
+    let frames = 2048;
+    let input = vec![1.0f32; frames];
+    let mut output = vec![0.0f32; frames];
+    instance.activate(48_000.0, 1, frames as u32)?;
+    instance.start_processing()?;
+    {
+        let inputs: [&[f32]; 1] = [&input];
+        let mut outputs: [&mut [f32]; 1] = [&mut output];
+        let mut buffers = AudioProcessBuffers {
+            inputs: &inputs,
+            outputs: &mut outputs,
+            num_frames: frames,
+            steady_time: 0,
+        };
+        let mut out_events = Vec::new();
+        instance.process(&mut buffers, &[], &mut out_events)?;
+    }
+    assert_eq!(output, vec![0.5f32; frames]);
+    instance.stop_processing();
+    instance.deactivate();
+
+    Ok(())
+}
+
+#[test]
 fn lv2_flush_and_process_param_events_change_output() -> Result<(), Box<dyn std::error::Error>> {
     let bundle_dir = temp_bundle(None)?;
     let bundle = Lv2Bundle::load(&bundle_dir.dir)?;

@@ -13,9 +13,10 @@
 //! host-side state transport can be observed through audio output.
 
 use hph_lv2_sys::{
-    Lv2Atom, Lv2AtomSequence, Lv2Descriptor, Lv2Feature, Lv2Handle, Lv2StateFreePath,
-    Lv2StateInterface, Lv2StateMakePath, Lv2StateMapPath, Lv2StateRetrieveFn, Lv2StateStatus,
-    Lv2StateStoreFn, Lv2UridMap, Lv2UridUnmap, LV2_STATE_IS_POD, LV2_STATE_IS_PORTABLE,
+    Lv2Atom, Lv2AtomSequence, Lv2Descriptor, Lv2Feature, Lv2Handle, Lv2OptionsOption,
+    Lv2StateFreePath, Lv2StateInterface, Lv2StateMakePath, Lv2StateMapPath, Lv2StateRetrieveFn,
+    Lv2StateStatus, Lv2StateStoreFn, Lv2UridMap, Lv2UridUnmap, LV2_OPTIONS_INSTANCE,
+    LV2_STATE_IS_POD, LV2_STATE_IS_PORTABLE,
 };
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::mem::size_of;
@@ -28,9 +29,13 @@ const STATE_URI: &[u8] = b"http://lv2plug.in/ns/ext/state#interface\0";
 const MAKE_PATH_URI: &[u8] = b"http://lv2plug.in/ns/ext/state#makePath\0";
 const MAP_PATH_URI: &[u8] = b"http://lv2plug.in/ns/ext/state#mapPath\0";
 const FREE_PATH_URI: &[u8] = b"http://lv2plug.in/ns/ext/state#freePath\0";
+const OPTIONS_URI: &[u8] = b"http://lv2plug.in/ns/ext/options#options\0";
+const BOUNDED_BLOCK_LENGTH_URI: &[u8] = b"http://lv2plug.in/ns/ext/buf-size#boundedBlockLength\0";
+const MAX_BLOCK_LENGTH_URI: &[u8] = b"http://lv2plug.in/ns/ext/buf-size#maxBlockLength\0";
 const GAIN_KEY_URI: &[u8] = b"http://hph.example.org/lv2/state#gain\0";
 const GAIN_FILE_KEY_URI: &[u8] = b"http://hph.example.org/lv2/state#gainFile\0";
 const ATOM_FLOAT_URI: &[u8] = b"http://lv2plug.in/ns/ext/atom#Float\0";
+const ATOM_INT_URI: &[u8] = b"http://lv2plug.in/ns/ext/atom#Int\0";
 const ATOM_PATH_URI: &[u8] = b"http://lv2plug.in/ns/ext/atom#Path\0";
 const GAIN_FILE_NAME: &[u8] = b"gain.txt\0";
 const STATE_FLAGS: u32 = LV2_STATE_IS_POD | LV2_STATE_IS_PORTABLE;
@@ -48,6 +53,7 @@ struct PluginState {
     latency: *mut f32,
     midi_in: *mut u8,
     midi_out: *mut u8,
+    max_block_frames: u32,
     activated: bool,
     saved_gain: Option<f32>,
 }
@@ -447,6 +453,44 @@ unsafe extern "C" fn state_restore(
     Lv2StateStatus::Success
 }
 
+/// Read `bufs:maxBlockLength` from the host's `opts:options` feature.
+///
+/// The option array is zero-terminated. The host must also advertise
+/// `bufs:boundedBlockLength`, since the reported maximum is only meaningful
+/// when the plugin can rely on it.
+///
+/// # Safety
+/// `features` must be a valid null-terminated array of `LV2_Feature` pointers.
+unsafe fn host_max_block_frames(features: *const *const Lv2Feature) -> Option<u32> {
+    feature_data(features, BOUNDED_BLOCK_LENGTH_URI)?;
+    let options = feature_data(features, OPTIONS_URI)?;
+    if options.is_null() {
+        return None;
+    }
+    let key = map_uri(features, MAX_BLOCK_LENGTH_URI)?;
+    let atom_int = map_uri(features, ATOM_INT_URI)?;
+
+    let mut cursor = options as *const Lv2OptionsOption;
+    for _ in 0..64 {
+        let option = &*cursor;
+        if option.key == 0 && option.size == 0 && option.type_ == 0 && option.value.is_null() {
+            return None;
+        }
+        if option.context == LV2_OPTIONS_INSTANCE
+            && option.subject == 0
+            && option.key == key
+            && option.size == size_of::<i32>() as u32
+            && option.type_ == atom_int
+            && !option.value.is_null()
+        {
+            let frames = *(option.value as *const i32);
+            return (frames > 0).then_some(frames as u32);
+        }
+        cursor = cursor.add(1);
+    }
+    None
+}
+
 /// Verify the host feature array and URID ABI before accepting instantiation.
 ///
 /// # Safety
@@ -482,6 +526,7 @@ unsafe fn features_are_valid(features: *const *const Lv2Feature) -> bool {
         return false;
     }
     CStr::from_ptr(mapped).to_bytes() == expected_uri(PROBE_URI)
+        && host_max_block_frames(features).is_some()
 }
 
 /// # Safety
@@ -496,6 +541,9 @@ unsafe extern "C" fn instantiate(
     if !features_are_valid(features) {
         return std::ptr::null_mut();
     }
+    let Some(max_block_frames) = host_max_block_frames(features) else {
+        return std::ptr::null_mut();
+    };
     Box::into_raw(Box::new(PluginState {
         input: std::ptr::null_mut(),
         output: std::ptr::null_mut(),
@@ -503,6 +551,7 @@ unsafe extern "C" fn instantiate(
         latency: std::ptr::null_mut(),
         midi_in: std::ptr::null_mut(),
         midi_out: std::ptr::null_mut(),
+        max_block_frames,
         activated: false,
         saved_gain: None,
     })) as Lv2Handle
@@ -547,6 +596,9 @@ unsafe extern "C" fn run(handle: Lv2Handle, sample_count: u32) {
     }
     let state = &mut *(handle as *mut PluginState);
     if !state.activated || state.input.is_null() || state.output.is_null() {
+        return;
+    }
+    if sample_count > state.max_block_frames {
         return;
     }
 
