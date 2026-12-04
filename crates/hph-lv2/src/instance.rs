@@ -91,6 +91,7 @@ pub struct Lv2PluginInstance {
     activated: bool,
     sample_rate: f64,
     max_frames: usize,
+    instantiated_max_frames: usize,
     audio_inputs: Vec<u32>,
     audio_outputs: Vec<u32>,
     control_ports: Vec<u32>,
@@ -143,6 +144,7 @@ impl Lv2PluginInstance {
             activated: false,
             sample_rate: 0.0,
             max_frames: 0,
+            instantiated_max_frames: 0,
             audio_inputs,
             audio_outputs,
             control_ports: control_ports.into_iter().map(|(index, _)| index).collect(),
@@ -465,14 +467,23 @@ impl PluginInstance for Lv2PluginInstance {
             )));
         }
 
-        if self.live.is_none() || self.sample_rate != sample_rate {
+        // The plugin's boundedBlockLength guarantee is tied to the block size
+        // advertised at instantiation, so grow the live instance when a larger
+        // block is requested later.
+        let requested_max = (max_frames as usize).max(256).min(i32::MAX as usize);
+        if self.live.is_none()
+            || self.sample_rate != sample_rate
+            || requested_max > self.instantiated_max_frames
+        {
             self.live = None;
             self.live = Some(crate::discovery::system_discovery().instantiate(
                 &self.bundle_dir,
                 &self.plugin.uri,
                 sample_rate,
+                requested_max as u32,
             )?);
             self.sample_rate = sample_rate;
+            self.instantiated_max_frames = requested_max;
         }
 
         let (sequence_urid, midi_event_urid) = {
@@ -487,7 +498,7 @@ impl PluginInstance for Lv2PluginInstance {
             )
         };
 
-        self.max_frames = (max_frames as usize).max(256);
+        self.max_frames = requested_max;
         // Control values are deliberately kept across activation so values
         // flushed before activate() are still connected to the live instance.
         self.latency_value = 0.0;

@@ -936,7 +936,7 @@ mod tests {
 
     #[test]
     fn save_and_restore_state_through_callbacks() -> HostResult<()> {
-        let save_features = HostFeatures::new()?;
+        let save_features = HostFeatures::new(512)?;
         let save_interface = Lv2StateInterface {
             save: Some(save_value),
             restore: None,
@@ -949,7 +949,7 @@ mod tests {
         assert_eq!(blob.properties[0].type_uri, TYPE_URI);
         assert_eq!(blob.properties[0].value, b"hello\0");
 
-        let restore_features = HostFeatures::new()?;
+        let restore_features = HostFeatures::new(512)?;
         let restore_interface = Lv2StateInterface {
             save: None,
             restore: Some(restore_probe),
@@ -967,7 +967,7 @@ mod tests {
 
     #[test]
     fn state_files_are_materialized_on_restore() -> HostResult<()> {
-        let save_features = HostFeatures::new()?;
+        let save_features = HostFeatures::new(512)?;
         let save_interface = Lv2StateInterface {
             save: Some(save_file),
             restore: None,
@@ -987,7 +987,7 @@ mod tests {
         assert_eq!(path_property.type_uri, uri::LV2_ATOM_PATH);
         assert_eq!(path_property.value, b"note.txt\0");
 
-        let restore_features = HostFeatures::new()?;
+        let restore_features = HostFeatures::new(512)?;
         let restore_interface = Lv2StateInterface {
             save: None,
             restore: Some(restore_probe),

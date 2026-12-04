@@ -125,7 +125,7 @@ pub const LV2_OPTIONS_INSTANCE: u32 = 0;
 /// Options are delivered to `instantiate()` through the `options#options`
 /// feature as a zero-terminated array of these values.
 #[repr(C)]
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct Lv2OptionsOption {
     pub context: u32,
     pub subject: u32,

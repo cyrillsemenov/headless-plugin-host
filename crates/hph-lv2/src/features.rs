@@ -2,14 +2,16 @@
 //!
 //! Phase 3 step 2 supplies the core URID map/unmap ABI. Phase 4 adds the
 //! state path features used by save/restore: `mapPath`, `makePath`, and
-//! `freePath`. Other required features remain unsupported so plugins cannot
-//! silently assume they exist.
+//! `freePath`. Phase 5 adds the options feature (with `maxBlockLength`) and
+//! the bounded block length guarantee. Other required features remain
+//! unsupported so plugins cannot silently assume they exist.
 
 use crate::uri;
 use hph_core::{HostError, HostResult};
 use hph_lv2_sys::{
-    Lv2Feature, Lv2StateFreePath, Lv2StateFreePathHandle, Lv2StateMakePath, Lv2StateMakePathHandle,
-    Lv2StateMapPath, Lv2StateMapPathHandle, Lv2Urid, Lv2UridMap, Lv2UridUnmap,
+    Lv2Feature, Lv2OptionsOption, Lv2StateFreePath, Lv2StateFreePathHandle, Lv2StateMakePath,
+    Lv2StateMakePathHandle, Lv2StateMapPath, Lv2StateMapPathHandle, Lv2Urid, Lv2UridMap,
+    Lv2UridUnmap, LV2_OPTIONS_INSTANCE,
 };
 use std::collections::HashMap;
 use std::ffi::{c_char, c_void, CStr, CString};
@@ -308,6 +310,10 @@ struct FeatureData {
     state_map_path_uri: CString,
     state_make_path_uri: CString,
     state_free_path_uri: CString,
+    bounded_block_length_uri: CString,
+    options_uri: CString,
+    max_block_value: i32,
+    options: [Lv2OptionsOption; 2],
     map: Lv2UridMap,
     unmap: Lv2UridUnmap,
     state_map_path: Lv2StateMapPath,
@@ -318,6 +324,8 @@ struct FeatureData {
     state_map_path_feature: Lv2Feature,
     state_make_path_feature: Lv2Feature,
     state_free_path_feature: Lv2Feature,
+    bounded_block_length_feature: Lv2Feature,
+    options_feature: Lv2Feature,
     store: UridStore,
     state_paths: StatePathStore,
 }
@@ -328,7 +336,7 @@ pub(crate) struct HostFeatures {
 }
 
 impl HostFeatures {
-    pub(crate) fn new() -> HostResult<Self> {
+    pub(crate) fn new(max_block_frames: u32) -> HostResult<Self> {
         let map_uri = CString::new(uri::LV2_URID_MAP)
             .map_err(|e| HostError::InitError(format!("Invalid URID map URI: {e}")))?;
         let unmap_uri = CString::new(uri::LV2_URID_UNMAP)
@@ -339,6 +347,10 @@ impl HostFeatures {
             .map_err(|e| HostError::InitError(format!("Invalid state makePath URI: {e}")))?;
         let state_free_path_uri = CString::new(uri::LV2_STATE_FREE_PATH)
             .map_err(|e| HostError::InitError(format!("Invalid state freePath URI: {e}")))?;
+        let bounded_block_length_uri = CString::new(uri::LV2_BUF_SIZE_BOUNDED_BLOCK_LENGTH)
+            .map_err(|e| HostError::InitError(format!("Invalid bounded block length URI: {e}")))?;
+        let options_uri = CString::new(uri::LV2_OPTIONS_FEATURE)
+            .map_err(|e| HostError::InitError(format!("Invalid options URI: {e}")))?;
 
         let mut data = Box::new(FeatureData {
             map_uri,
@@ -346,6 +358,10 @@ impl HostFeatures {
             state_map_path_uri,
             state_make_path_uri,
             state_free_path_uri,
+            bounded_block_length_uri,
+            options_uri,
+            max_block_value: 0,
+            options: [Lv2OptionsOption::default(); 2],
             map: Lv2UridMap {
                 handle: std::ptr::null_mut(),
                 map: Some(map_uri_cb),
@@ -384,6 +400,14 @@ impl HostFeatures {
                 data: std::ptr::null_mut(),
             },
             state_free_path_feature: Lv2Feature {
+                uri: std::ptr::null(),
+                data: std::ptr::null_mut(),
+            },
+            bounded_block_length_feature: Lv2Feature {
+                uri: std::ptr::null(),
+                data: std::ptr::null_mut(),
+            },
+            options_feature: Lv2Feature {
                 uri: std::ptr::null(),
                 data: std::ptr::null_mut(),
             },
@@ -436,17 +460,43 @@ impl HostFeatures {
             data: state_free_path_ptr,
         };
 
+        let atom_int = data.store.map(uri::LV2_ATOM_INT)?;
+        let max_block_length = data.store.map(uri::LV2_BUF_SIZE_MAX_BLOCK_LENGTH)?;
+        data.max_block_value = max_block_frames.min(i32::MAX as u32) as i32;
+        let max_block_value_ptr = (&data.max_block_value as *const i32).cast::<c_void>();
+        data.options[0] = Lv2OptionsOption {
+            context: LV2_OPTIONS_INSTANCE,
+            subject: 0,
+            key: max_block_length,
+            size: std::mem::size_of::<i32>() as u32,
+            type_: atom_int,
+            value: max_block_value_ptr,
+        };
+        let options_ptr = data.options.as_ptr() as *mut c_void;
+        let options_uri_ptr = data.options_uri.as_ptr();
+        let bounded_block_length_uri_ptr = data.bounded_block_length_uri.as_ptr();
+        data.options_feature = Lv2Feature {
+            uri: options_uri_ptr,
+            data: options_ptr,
+        };
+        data.bounded_block_length_feature = Lv2Feature {
+            uri: bounded_block_length_uri_ptr,
+            data: std::ptr::null_mut(),
+        };
+
         Ok(Self { data })
     }
 
     /// Null-terminated `LV2_Feature` array for `lilv_plugin_instantiate`.
-    pub(crate) fn as_feature_array(&self) -> [*const Lv2Feature; 6] {
+    pub(crate) fn as_feature_array(&self) -> [*const Lv2Feature; 8] {
         [
             &self.data.map_feature as *const Lv2Feature,
             &self.data.unmap_feature as *const Lv2Feature,
             &self.data.state_map_path_feature as *const Lv2Feature,
             &self.data.state_make_path_feature as *const Lv2Feature,
             &self.data.state_free_path_feature as *const Lv2Feature,
+            &self.data.bounded_block_length_feature as *const Lv2Feature,
+            &self.data.options_feature as *const Lv2Feature,
             std::ptr::null(),
         ]
     }
@@ -490,7 +540,7 @@ mod tests {
 
     #[test]
     fn urid_map_and_unmap_round_trip() -> HostResult<()> {
-        let features = HostFeatures::new()?;
+        let features = HostFeatures::new(512)?;
         let map = features
             .data
             .map
@@ -518,19 +568,51 @@ mod tests {
 
     #[test]
     fn feature_array_is_null_terminated() -> HostResult<()> {
-        let features = HostFeatures::new()?;
+        let features = HostFeatures::new(512)?;
         let array = features.as_feature_array();
-        assert_eq!(array.len(), 6);
-        for feature in &array[..5] {
+        assert_eq!(array.len(), 8);
+        for feature in &array[..7] {
             assert!(!feature.is_null());
         }
-        assert!(array[5].is_null());
+        assert!(array[7].is_null());
+        Ok(())
+    }
+
+    #[test]
+    fn options_feature_reports_max_block_length() -> HostResult<()> {
+        let features = HostFeatures::new(1024)?;
+        let option = &features.data.options[0];
+        assert_eq!(option.context, LV2_OPTIONS_INSTANCE);
+        assert_eq!(option.subject, 0);
+        assert_eq!(option.size, std::mem::size_of::<i32>() as u32);
+        assert_eq!(
+            option.key,
+            features
+                .data
+                .store
+                .map(uri::LV2_BUF_SIZE_MAX_BLOCK_LENGTH)?
+        );
+        assert_eq!(option.type_, features.data.store.map(uri::LV2_ATOM_INT)?);
+        assert_eq!(unsafe { *(option.value as *const i32) }, 1024);
+        Ok(())
+    }
+
+    #[test]
+    fn feature_array_includes_options_and_bounded_block_length() -> HostResult<()> {
+        let features = HostFeatures::new(512)?;
+        let array = features.as_feature_array();
+        let uris: Vec<&str> = array[..7]
+            .iter()
+            .map(|feature| unsafe { CStr::from_ptr((**feature).uri).to_str().unwrap_or_default() })
+            .collect();
+        assert!(uris.contains(&uri::LV2_OPTIONS_FEATURE));
+        assert!(uris.contains(&uri::LV2_BUF_SIZE_BOUNDED_BLOCK_LENGTH));
         Ok(())
     }
 
     #[test]
     fn state_map_path_round_trips_absolute_paths_outside_namespace() -> HostResult<()> {
-        let features = HostFeatures::new()?;
+        let features = HostFeatures::new(512)?;
         let map_handle = features.data.state_map_path.handle;
         let abstract_path = features
             .data
@@ -569,7 +651,7 @@ mod tests {
 
     #[test]
     fn state_map_path_makes_namespace_paths_relative() -> HostResult<()> {
-        let features = HostFeatures::new()?;
+        let features = HostFeatures::new(512)?;
         let map_handle = features.data.state_map_path.handle;
         let abstract_path = features
             .data
@@ -631,7 +713,7 @@ mod tests {
 
     #[test]
     fn state_map_absolute_path_rejects_escaping_relative_paths() -> HostResult<()> {
-        let features = HostFeatures::new()?;
+        let features = HostFeatures::new(512)?;
         let map_handle = features.data.state_map_path.handle;
         let absolute_path = features
             .data
@@ -649,7 +731,7 @@ mod tests {
 
     #[test]
     fn state_make_path_creates_namespace_and_cleans_up() -> HostResult<()> {
-        let features = HostFeatures::new()?;
+        let features = HostFeatures::new(512)?;
         let make_handle = features.data.state_make_path.handle;
         let make_path = features
             .data
@@ -690,7 +772,7 @@ mod tests {
 
     #[test]
     fn state_make_path_rejects_paths_outside_namespace() -> HostResult<()> {
-        let features = HostFeatures::new()?;
+        let features = HostFeatures::new(512)?;
         let make_handle = features.data.state_make_path.handle;
         let make_path = features
             .data

@@ -183,6 +183,7 @@ mod tests {
             _bundle_dir: &Path,
             _plugin_uri: &str,
             _sample_rate: f64,
+            _max_block_frames: u32,
         ) -> HostResult<InstantiatedPlugin> {
             Err(HostError::Unsupported(
                 "fake discovery does not instantiate plugins".into(),

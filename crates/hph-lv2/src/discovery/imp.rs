@@ -22,8 +22,9 @@ impl LilvDiscovery for LilvSystemDiscovery {
         bundle_dir: &Path,
         plugin_uri: &str,
         sample_rate: f64,
+        max_block_frames: u32,
     ) -> HostResult<InstantiatedPlugin> {
-        unsafe { instantiate_impl(bundle_dir, plugin_uri, sample_rate) }
+        unsafe { instantiate_impl(bundle_dir, plugin_uri, sample_rate, max_block_frames) }
     }
 }
 
@@ -243,6 +244,7 @@ unsafe fn instantiate_impl(
     bundle_dir: &Path,
     plugin_uri: &str,
     sample_rate: f64,
+    max_block_frames: u32,
 ) -> HostResult<InstantiatedPlugin> {
     let (world, _bundle_uri_node, bundle_uri) = open_bundle(bundle_dir)?;
     let plugins = lilv_world_get_all_plugins(world.0);
@@ -267,7 +269,7 @@ unsafe fn instantiate_impl(
         )));
     }
 
-    let features = HostFeatures::new()?;
+    let features = HostFeatures::new(max_block_frames)?;
     let feature_array = features.as_feature_array();
     let instance = lilv_plugin_instantiate(plugin, sample_rate, feature_array.as_ptr());
     if instance.is_null() {

@@ -47,6 +47,7 @@ pub const LILV_OPTION_DYN_MANIFEST: &str = "http://drobilla.net/ns/lilv#dyn-mani
 /// LV2 features hph currently passes to plugin instantiation.
 ///
 /// Phase 3 supplies URID map/unmap; phase 4 adds the state path features.
+/// Phase 5 adds options and the bounded block length guarantee.
 /// Required features not listed here are reported as unsupported rather than
 /// silently treated as available.
 pub const SUPPORTED_FEATURES: &[&str] = &[
@@ -55,6 +56,8 @@ pub const SUPPORTED_FEATURES: &[&str] = &[
     LV2_STATE_MAP_PATH,
     LV2_STATE_MAKE_PATH,
     LV2_STATE_FREE_PATH,
+    LV2_OPTIONS_FEATURE,
+    LV2_BUF_SIZE_BOUNDED_BLOCK_LENGTH,
 ];
 
 #[cfg(test)]
@@ -86,6 +89,8 @@ mod tests {
         assert!(LV2_BUF_SIZE_MAX_BLOCK_LENGTH.starts_with(LV2_BUF_SIZE_NS));
         assert!(SUPPORTED_FEATURES.contains(&LV2_URID_MAP));
         assert!(SUPPORTED_FEATURES.contains(&LV2_URID_UNMAP));
+        assert!(SUPPORTED_FEATURES.contains(&LV2_OPTIONS_FEATURE));
+        assert!(SUPPORTED_FEATURES.contains(&LV2_BUF_SIZE_BOUNDED_BLOCK_LENGTH));
         assert!(SUPPORTED_FEATURES.contains(&LV2_STATE_MAP_PATH));
         assert!(SUPPORTED_FEATURES.contains(&LV2_STATE_MAKE_PATH));
         assert!(SUPPORTED_FEATURES.contains(&LV2_STATE_FREE_PATH));

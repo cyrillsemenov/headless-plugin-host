@@ -257,6 +257,7 @@ pub(crate) trait LilvDiscovery {
         bundle_dir: &Path,
         plugin_uri: &str,
         sample_rate: f64,
+        max_block_frames: u32,
     ) -> HostResult<InstantiatedPlugin>;
 }
 
@@ -298,6 +299,7 @@ impl LilvDiscovery for UnsupportedDiscovery {
         _bundle_dir: &Path,
         _plugin_uri: &str,
         _sample_rate: f64,
+        _max_block_frames: u32,
     ) -> HostResult<InstantiatedPlugin> {
         Err(HostError::Unsupported(
             "LV2 instantiation requires lilv; build with `--features hph-cli/lv2` and install lilv via vcpkg (Windows) or your system package manager (Linux/macOS)".into(),
@@ -394,6 +396,7 @@ mod tests {
                     Path::new("/does/not/matter"),
                     "http://example.org/plugin",
                     48_000.0,
+                    512,
                 )
                 .unwrap_err();
             assert!(matches!(err, HostError::Unsupported(_)));
