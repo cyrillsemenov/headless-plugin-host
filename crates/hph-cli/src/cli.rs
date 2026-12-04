@@ -246,6 +246,8 @@ pub struct InspectOutput {
     pub parameters: Vec<ParamInfo>,
     pub latency_samples: Option<u32>,
     pub tail_samples: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub activation_error: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
