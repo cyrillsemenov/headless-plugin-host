@@ -2,13 +2,15 @@
 //!
 //! It checks the URID feature ABI, then exposes stereo audio input/output,
 //! a gain control port, a latency control port, an output meter control port,
-//! and MIDI input and output atom ports. The right audio channels use separate
-//! port indices (`6`/`7`) so the host's port-group mapping is exercised across
-//! non-contiguous indices. `run()` multiplies input samples by the connected
-//! control value per channel, publishes the effective gain on the output meter,
-//! copies the input atom sequence to the output sequence, and reports a fixed
-//! latency so host parameter, MIDI, and latency routing can be verified with
-//! real `lilv`.
+//! a non-MIDI `atom:Chunk` input port, a diagnostic `chunkConnected` control
+//! port, and MIDI input and output atom ports. The right audio channels use
+//! separate port indices (`6`/`7`) so the host's port-group mapping is exercised
+//! across non-contiguous indices. `run()` multiplies input samples by the
+//! connected control value per channel, publishes the effective gain on the
+//! output meter, records whether the non-MIDI chunk port was connected, copies
+//! the input atom sequence to the output sequence, and reports a fixed latency
+//! so host parameter, MIDI, and latency routing can be verified with real
+//! `lilv`.
 //!
 //! The state extension stores the effective gain both as a POD property and as
 //! a file created through `state#makePath`. Restoring the file (or, when no
@@ -57,6 +59,8 @@ struct PluginState {
     gain: *mut f32,
     latency: *mut f32,
     meter: *mut f32,
+    chunk: *mut u8,
+    chunk_connected: *mut f32,
     midi_in: *mut u8,
     midi_out: *mut u8,
     max_block_frames: u32,
@@ -558,6 +562,8 @@ unsafe extern "C" fn instantiate(
         gain: std::ptr::null_mut(),
         latency: std::ptr::null_mut(),
         meter: std::ptr::null_mut(),
+        chunk: std::ptr::null_mut(),
+        chunk_connected: std::ptr::null_mut(),
         midi_in: std::ptr::null_mut(),
         midi_out: std::ptr::null_mut(),
         max_block_frames,
@@ -584,6 +590,8 @@ unsafe extern "C" fn connect_port(handle: Lv2Handle, port: u32, data: *mut c_voi
         6 => state.input_right = data as *mut f32,
         7 => state.output_right = data as *mut f32,
         8 => state.meter = data as *mut f32,
+        9 => state.chunk = data as *mut u8,
+        10 => state.chunk_connected = data as *mut f32,
         _ => {}
     }
 }
@@ -618,8 +626,9 @@ unsafe fn apply_gain_channel(input: *const f32, output: *mut f32, frames: usize,
 /// left null. If no gain control port is connected, `DEFAULT_GAIN` is used.
 /// When a latency control port is connected, `LATENCY_FRAMES` is written to it.
 /// When an output meter control port is connected, the effective gain is written
-/// to it. Connected atom ports must use buffers of at least `ATOM_BUFFER_BYTES`
-/// bytes.
+/// to it. When the `chunkConnected` control port is connected, `1.0` is written
+/// if the non-MIDI chunk atom port is connected and `0.0` otherwise. Connected
+/// atom ports must use buffers of at least `ATOM_BUFFER_BYTES` bytes.
 unsafe extern "C" fn run(handle: Lv2Handle, sample_count: u32) {
     if handle.is_null() {
         return;
@@ -638,6 +647,9 @@ unsafe extern "C" fn run(handle: Lv2Handle, sample_count: u32) {
     }
     if !state.meter.is_null() {
         *state.meter = gain;
+    }
+    if !state.chunk_connected.is_null() {
+        *state.chunk_connected = if state.chunk.is_null() { 0.0 } else { 1.0 };
     }
     let frames = sample_count as usize;
     apply_gain_channel(state.input, state.output, frames, gain);

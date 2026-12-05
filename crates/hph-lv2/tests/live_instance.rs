@@ -54,7 +54,7 @@ fn lv2_bundle_reports_ports_params_and_latency_probe() -> Result<(), Box<dyn std
     assert!(!audio_ports[1].is_input && audio_ports[1].is_main);
 
     let params = instance.params();
-    assert_eq!(params.len(), 2);
+    assert_eq!(params.len(), 3);
     assert_eq!(params[0].id, 2);
     assert_eq!(params[0].default_value, 0.5);
     assert!(params[0].flags.is_automatable);
@@ -68,8 +68,17 @@ fn lv2_bundle_reports_ports_params_and_latency_probe() -> Result<(), Box<dyn std
     assert!(params[1].flags.is_readonly);
     assert!(!params[1].flags.is_automatable);
 
+    assert_eq!(params[2].id, 10);
+    assert_eq!(params[2].name, "Chunk Connected");
+    assert_eq!(params[2].min_value, 0.0);
+    assert_eq!(params[2].max_value, 1.0);
+    assert_eq!(params[2].default_value, 0.0);
+    assert!(params[2].flags.is_readonly);
+    assert!(!params[2].flags.is_automatable);
+
     assert_eq!(instance.get_param_value(2), Some(0.5));
     assert_eq!(instance.get_param_value(8), Some(0.0));
+    assert_eq!(instance.get_param_value(10), Some(0.0));
     assert_eq!(instance.get_param_value(3), None);
     assert_eq!(instance.latency_samples(), Some(0));
 
@@ -138,6 +147,58 @@ fn lv2_output_control_is_readonly_and_polls_after_run() -> Result<(), Box<dyn st
         instance.process(&mut buffers, &[gain_event(0.25)], &mut out_events)?;
     }
     assert_eq!(instance.get_param_value(8), Some(0.25));
+
+    instance.stop_processing();
+    instance.deactivate();
+
+    Ok(())
+}
+
+#[test]
+fn lv2_non_midi_atom_port_is_unbound_and_reported_unsupported(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let bundle_dir = temp_bundle(None)?;
+    let bundle = Lv2Bundle::load(&bundle_dir.dir)?;
+    let mut instance = bundle.create_instance(Some(PLUGIN_URI))?;
+    let mut out_events = Vec::new();
+
+    let note_ports = instance.note_ports();
+    assert_eq!(note_ports.len(), 2);
+    assert!(note_ports.iter().all(|port| port.id != 9));
+    assert!(note_ports.iter().any(|port| port.id == 4));
+    assert!(note_ports.iter().any(|port| port.id == 5));
+
+    let probe = instance
+        .probe_extensions()
+        .into_iter()
+        .find(|probe| probe.name == "atom-port:9")
+        .expect("non-MIDI atom port should be reported as unsupported");
+    assert!(!probe.supported);
+    assert!(!probe.valid_vtable);
+    assert!(probe.notes.contains("#Chunk"));
+    assert!(probe.notes.contains("leaves it unconnected"));
+
+    // The plugin writes 1.0 only if the non-MIDI chunk port was connected.
+    assert_eq!(instance.get_param_value(10), Some(0.0));
+
+    instance.activate(48_000.0, 1, 512)?;
+    instance.start_processing()?;
+
+    let input = vec![1.0f32; 64];
+    let mut output = vec![0.0f32; input.len()];
+    {
+        let inputs: [&[f32]; 1] = [&input];
+        let mut outputs: [&mut [f32]; 1] = [&mut output];
+        let mut buffers = AudioProcessBuffers {
+            inputs: &inputs,
+            outputs: &mut outputs,
+            num_frames: input.len(),
+            steady_time: 0,
+        };
+        instance.process(&mut buffers, &[], &mut out_events)?;
+    }
+    assert_eq!(instance.get_param_value(10), Some(0.0));
+    assert_eq!(output, vec![0.5f32; input.len()]);
 
     instance.stop_processing();
     instance.deactivate();
