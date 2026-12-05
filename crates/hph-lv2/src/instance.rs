@@ -83,6 +83,31 @@ fn atom_port_bindings(ports: &[DiscoveredPort]) -> (Vec<AtomPortBinding>, Vec<At
     (inputs, outputs)
 }
 
+/// Ordered `[min, max]` for a control port, using LV2's conventional `0..=1`
+/// range when the plugin declares none.
+///
+/// A few plugins declare reversed bounds; normalizing them keeps clamping and
+/// the reported `ParamInfo` range in agreement.
+fn control_range(port: &DiscoveredPort) -> (f64, f64) {
+    let min = port.min.unwrap_or(0.0);
+    let max = port.max.unwrap_or(1.0);
+    if min <= max {
+        (min, max)
+    } else {
+        (max, min)
+    }
+}
+
+/// Value used for a control port before the plugin has run.
+///
+/// Output control ports often declare a range but no default, so seed them at
+/// the low bound. The result is clamped to the declared range so parameter
+/// validation sees a valid starting value.
+fn control_initial_value(port: &DiscoveredPort) -> f64 {
+    let (low, high) = control_range(port);
+    port.default.unwrap_or(low).clamp(low, high)
+}
+
 pub struct Lv2PluginInstance {
     descriptor: PluginDescriptorInfo,
     plugin: DiscoveredPlugin,
@@ -122,7 +147,7 @@ impl Lv2PluginInstance {
             .ports
             .iter()
             .filter(|port| port.is_control && !port.is_cv && Some(port.index) != latency_port)
-            .map(|port| (port.index, port.default.unwrap_or(0.0) as f32))
+            .map(|port| (port.index, control_initial_value(port) as f32))
             .collect();
         control_ports.sort_unstable_by_key(|(index, _)| *index);
         let mut cv_ports: Vec<u32> = plugin
@@ -205,9 +230,7 @@ impl Lv2PluginInstance {
                             "LV2 parameter ID {param_id} is not a control port"
                         ))
                     })?;
-                    let min = port.min.unwrap_or(0.0);
-                    let max = port.max.unwrap_or(1.0);
-                    let (low, high) = if min <= max { (min, max) } else { (max, min) };
+                    let (low, high) = control_range(port);
                     self.control_values[slot] = (*value).clamp(low, high) as f32;
                 }
                 ProcessEvent::ParamMod { .. } => {
@@ -408,33 +431,36 @@ impl PluginInstance for Lv2PluginInstance {
         self.control_ports
             .iter()
             .filter_map(|&id| self.control_port(id))
-            .map(|port| ParamInfo {
-                id: port.index,
-                index: port.index,
-                name: port.name.clone(),
-                module: port.symbol.clone(),
-                min_value: port.min.unwrap_or(0.0),
-                max_value: port.max.unwrap_or(1.0),
-                default_value: port.default.unwrap_or(0.0),
-                flags: ParamFlags {
-                    is_stepped: false,
-                    is_periodic: false,
-                    is_hidden: false,
-                    is_readonly: !port.is_input,
-                    is_bypass: false,
-                    is_automatable: port.is_input,
-                    is_automatable_per_note_id: false,
-                    is_automatable_per_key: false,
-                    is_automatable_per_channel: false,
-                    is_automatable_per_port: false,
-                    is_modulatable: false,
-                    is_modulatable_per_note_id: false,
-                    is_modulatable_per_key: false,
-                    is_modulatable_per_channel: false,
-                    is_modulatable_per_port: false,
-                    requires_process: false,
-                    raw_bits: 0,
-                },
+            .map(|port| {
+                let (min_value, max_value) = control_range(port);
+                ParamInfo {
+                    id: port.index,
+                    index: port.index,
+                    name: port.name.clone(),
+                    module: port.symbol.clone(),
+                    min_value,
+                    max_value,
+                    default_value: control_initial_value(port),
+                    flags: ParamFlags {
+                        is_stepped: false,
+                        is_periodic: false,
+                        is_hidden: false,
+                        is_readonly: !port.is_input,
+                        is_bypass: false,
+                        is_automatable: port.is_input,
+                        is_automatable_per_note_id: false,
+                        is_automatable_per_key: false,
+                        is_automatable_per_channel: false,
+                        is_automatable_per_port: false,
+                        is_modulatable: false,
+                        is_modulatable_per_note_id: false,
+                        is_modulatable_per_key: false,
+                        is_modulatable_per_channel: false,
+                        is_modulatable_per_port: false,
+                        requires_process: false,
+                        raw_bits: 0,
+                    },
+                }
             })
             .collect()
     }
@@ -898,6 +924,43 @@ mod tests {
             Err(HostError::Unsupported(_))
         ));
         assert_eq!(inst.get_param_value(3), Some(0.0));
+    }
+
+    #[test]
+    fn output_control_without_default_uses_declared_minimum() {
+        let mut port = output_control_port(3, "Meter");
+        port.min = Some(0.5);
+        port.max = Some(2.0);
+        let inst = build_instance(None, vec![port]);
+
+        let meter = inst
+            .params()
+            .into_iter()
+            .find(|p| p.id == 3)
+            .expect("output control should be exposed as a parameter");
+        assert_eq!(meter.min_value, 0.5);
+        assert_eq!(meter.max_value, 2.0);
+        assert_eq!(meter.default_value, 0.5);
+        assert_eq!(inst.get_param_value(3), Some(f64::from(0.5f32)));
+    }
+
+    #[test]
+    fn control_defaults_are_clamped_into_reversed_ranges() {
+        let mut port = output_control_port(3, "Meter");
+        port.min = Some(2.0);
+        port.max = Some(0.5);
+        port.default = Some(5.0);
+        let inst = build_instance(None, vec![port]);
+
+        let meter = inst
+            .params()
+            .into_iter()
+            .find(|p| p.id == 3)
+            .expect("output control should be exposed as a parameter");
+        assert_eq!(meter.min_value, 0.5);
+        assert_eq!(meter.max_value, 2.0);
+        assert_eq!(meter.default_value, 2.0);
+        assert_eq!(inst.get_param_value(3), Some(2.0));
     }
 
     #[test]
