@@ -61,17 +61,16 @@ impl AtomBuffer {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct AtomPortBinding {
     index: u32,
-    supports_midi: bool,
 }
 
+/// Atom ports hph can process: `atom:Sequence` ports that declare
+/// `midi:MidiEvent` support. Other atom buffer types are deliberately left
+/// unbound and are reported as unsupported capabilities.
 fn atom_port_bindings(ports: &[DiscoveredPort]) -> (Vec<AtomPortBinding>, Vec<AtomPortBinding>) {
     let mut inputs = Vec::new();
     let mut outputs = Vec::new();
-    for port in ports.iter().filter(|port| port.is_atom) {
-        let binding = AtomPortBinding {
-            index: port.index,
-            supports_midi: port.is_midi_sequence(),
-        };
+    for port in ports.iter().filter(|port| port.is_midi_sequence()) {
+        let binding = AtomPortBinding { index: port.index };
         if port.is_input {
             inputs.push(binding);
         } else {
@@ -288,12 +287,9 @@ impl Lv2PluginInstance {
         Ok(())
     }
 
-    /// Decode MIDI events produced on MIDI-capable atom output ports.
+    /// Decode MIDI events produced on the bound MIDI-sequence atom outputs.
     fn read_atom_outputs(&mut self, out_events: &mut Vec<ProcessEvent>) -> HostResult<()> {
         for (slot, binding) in self.atom_outputs.iter().enumerate() {
-            if !binding.supports_midi {
-                continue;
-            }
             let port = Self::atom_port_index(binding)?;
             let data = self.atom_output_buffers[slot].as_bytes();
             // Plugins may write a non-sequence atom (or nothing) on a port that
@@ -354,6 +350,28 @@ impl PluginContractChecks for Lv2PluginInstance {
                 supported: true,
                 valid_vtable: true,
                 notes: "MIDI 1.0 events are exchanged over atom:Sequence ports".into(),
+            });
+        }
+
+        for port in self
+            .plugin
+            .ports
+            .iter()
+            .filter(|port| port.is_atom && !port.is_midi_sequence())
+        {
+            let buffer_types = if port.atom_buffer_types.is_empty() {
+                "none".to_string()
+            } else {
+                port.atom_buffer_types.join(", ")
+            };
+            out.push(ExtensionProbeResult {
+                name: format!("atom-port:{}", port.index),
+                supported: false,
+                valid_vtable: false,
+                notes: format!(
+                    "Atom port '{}' (bufferType: {buffer_types}) is not a midi:MidiEvent atom:Sequence; hph leaves it unconnected",
+                    port.name
+                ),
             });
         }
 
@@ -1074,44 +1092,24 @@ mod tests {
     }
 
     #[test]
-    fn atom_port_bindings_split_and_sort_ports() {
+    fn atom_port_bindings_include_only_midi_sequences() {
         let mut ports = vec![
             atom_port(5, false, true),
             atom_port(3, true, false),
             atom_port(7, true, true),
             atom_port(1, false, false),
         ];
+        // A sequence that does not declare MIDI support must not be bound.
+        let mut non_midi_sequence = atom_port(9, true, false);
+        non_midi_sequence.atom_buffer_types = vec![uri::LV2_ATOM_SEQUENCE.into()];
+        ports.push(non_midi_sequence);
         let mut audio = atom_port(0, true, true);
         audio.is_atom = false;
         ports.push(audio);
 
         let (inputs, outputs) = atom_port_bindings(&ports);
-        assert_eq!(
-            inputs,
-            vec![
-                AtomPortBinding {
-                    index: 3,
-                    supports_midi: false,
-                },
-                AtomPortBinding {
-                    index: 7,
-                    supports_midi: true,
-                },
-            ]
-        );
-        assert_eq!(
-            outputs,
-            vec![
-                AtomPortBinding {
-                    index: 1,
-                    supports_midi: false,
-                },
-                AtomPortBinding {
-                    index: 5,
-                    supports_midi: true,
-                },
-            ]
-        );
+        assert_eq!(inputs, vec![AtomPortBinding { index: 7 }]);
+        assert_eq!(outputs, vec![AtomPortBinding { index: 5 }]);
     }
 
     #[test]
@@ -1176,8 +1174,10 @@ mod tests {
     }
 
     #[test]
-    fn read_atom_outputs_decodes_only_midi_capable_ports() {
+    fn read_atom_outputs_decodes_bound_midi_sequences() {
         let mut inst = atom_instance();
+        assert_eq!(inst.atom_outputs.len(), 1);
+
         events::write_sequence(
             inst.atom_output_buffers[0].as_bytes_mut(),
             inst.atom_sequence_urid,
@@ -1185,15 +1185,6 @@ mod tests {
             5,
             64,
             &[note_on(2, 5, 60)],
-        )
-        .unwrap();
-        events::write_sequence(
-            inst.atom_output_buffers[1].as_bytes_mut(),
-            inst.atom_sequence_urid,
-            inst.midi_event_urid,
-            6,
-            64,
-            &[note_on(4, 6, 62)],
         )
         .unwrap();
 
@@ -1236,12 +1227,19 @@ mod tests {
     }
 
     #[test]
-    fn non_midi_atom_ports_do_not_report_midi_support() {
+    fn non_midi_atom_ports_are_reported_as_unsupported() {
         let mut inst = instance();
         inst.plugin.ports.push(atom_port(4, true, false));
 
         let probes = inst.probe_extensions();
         assert!(!probes.iter().any(|probe| probe.name == uri::LV2_MIDI_EVENT));
+        let atom_probe = probes
+            .iter()
+            .find(|probe| probe.name == "atom-port:4")
+            .expect("non-MIDI atom port should have a capability probe");
+        assert!(!atom_probe.supported);
+        assert!(!atom_probe.valid_vtable);
+        assert!(atom_probe.notes.contains("leaves it unconnected"));
     }
 
     #[test]
