@@ -70,7 +70,7 @@ fn atom_port_bindings(ports: &[DiscoveredPort]) -> (Vec<AtomPortBinding>, Vec<At
     for port in ports.iter().filter(|port| port.is_atom) {
         let binding = AtomPortBinding {
             index: port.index,
-            supports_midi: port.supports_midi,
+            supports_midi: port.is_midi_sequence(),
         };
         if port.is_input {
             inputs.push(binding);
@@ -348,12 +348,7 @@ impl PluginContractChecks for Lv2PluginInstance {
             });
         }
 
-        if self
-            .plugin
-            .ports
-            .iter()
-            .any(|port| port.is_atom && port.supports_midi)
-        {
+        if self.plugin.ports.iter().any(|port| port.is_midi_sequence()) {
             out.push(ExtensionProbeResult {
                 name: uri::LV2_MIDI_EVENT.into(),
                 supported: true,
@@ -415,7 +410,7 @@ impl PluginInstance for Lv2PluginInstance {
         self.plugin
             .ports
             .iter()
-            .filter(|port| port.is_atom && port.supports_midi)
+            .filter(|port| port.is_midi_sequence())
             .map(|port| NotePortInfo {
                 id: port.index,
                 index: port.index,
@@ -713,7 +708,8 @@ mod tests {
                 is_control: false,
                 is_cv: false,
                 is_atom: false,
-                supports_midi: false,
+                atom_buffer_types: Vec::new(),
+                atom_supports: Vec::new(),
                 group: None,
                 default: None,
                 min: None,
@@ -728,7 +724,8 @@ mod tests {
                 is_control: false,
                 is_cv: false,
                 is_atom: false,
-                supports_midi: false,
+                atom_buffer_types: Vec::new(),
+                atom_supports: Vec::new(),
                 group: None,
                 default: None,
                 min: None,
@@ -743,7 +740,8 @@ mod tests {
                 is_control: true,
                 is_cv: false,
                 is_atom: false,
-                supports_midi: false,
+                atom_buffer_types: Vec::new(),
+                atom_supports: Vec::new(),
                 group: None,
                 default: Some(0.25),
                 min: Some(0.0),
@@ -760,7 +758,8 @@ mod tests {
                 is_control: true,
                 is_cv: false,
                 is_atom: false,
-                supports_midi: false,
+                atom_buffer_types: Vec::new(),
+                atom_supports: Vec::new(),
                 group: None,
                 default: None,
                 min: None,
@@ -809,7 +808,16 @@ mod tests {
             is_control: false,
             is_cv: false,
             is_atom: true,
-            supports_midi,
+            atom_buffer_types: if supports_midi {
+                vec![crate::uri::LV2_ATOM_SEQUENCE.into()]
+            } else {
+                Vec::new()
+            },
+            atom_supports: if supports_midi {
+                vec![crate::uri::LV2_MIDI_EVENT.into()]
+            } else {
+                Vec::new()
+            },
             group: None,
             default: None,
             min: None,
@@ -897,7 +905,8 @@ mod tests {
             is_control: true,
             is_cv: false,
             is_atom: false,
-            supports_midi: false,
+            atom_buffer_types: Vec::new(),
+            atom_supports: Vec::new(),
             group: None,
             default: None,
             min: None,

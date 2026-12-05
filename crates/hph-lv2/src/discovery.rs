@@ -46,11 +46,33 @@ pub(crate) struct DiscoveredPort {
     pub is_control: bool,
     pub is_cv: bool,
     pub is_atom: bool,
-    pub supports_midi: bool,
+    /// `atom:bufferType` values declared by the port, usually one type.
+    pub atom_buffer_types: Vec<String>,
+    /// `atom:supports` event/object types declared by the port.
+    pub atom_supports: Vec<String>,
     pub group: Option<DiscoveredPortGroup>,
     pub default: Option<f64>,
     pub min: Option<f64>,
     pub max: Option<f64>,
+}
+
+impl DiscoveredPort {
+    /// True when the port declares support for `midi:MidiEvent`.
+    pub(crate) fn supports_midi(&self) -> bool {
+        self.atom_supports
+            .iter()
+            .any(|value| value == uri::LV2_MIDI_EVENT)
+    }
+
+    /// True when the port is an `atom:Sequence` carrying MIDI events.
+    pub(crate) fn is_midi_sequence(&self) -> bool {
+        self.is_atom
+            && self
+                .atom_buffer_types
+                .iter()
+                .any(|value| value == uri::LV2_ATOM_SEQUENCE)
+            && self.supports_midi()
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -483,7 +505,8 @@ mod tests {
             is_control: false,
             is_cv: false,
             is_atom: false,
-            supports_midi: false,
+            atom_buffer_types: Vec::new(),
+            atom_supports: Vec::new(),
             group: None,
             default: None,
             min: None,
@@ -589,6 +612,36 @@ mod tests {
         assert_eq!(buses[0].name, "Aux");
         assert!(buses[0].is_main);
         assert!(!buses[1].is_main);
+    }
+
+    #[test]
+    fn atom_port_midi_classification_uses_buffer_type_and_supports() {
+        // A sequence port that declares MIDI support is a MIDI sequence.
+        let mut midi = audio_port(0, true);
+        midi.is_audio = false;
+        midi.is_atom = true;
+        midi.atom_buffer_types = vec![uri::LV2_ATOM_SEQUENCE.into()];
+        midi.atom_supports = vec![uri::LV2_MIDI_EVENT.into()];
+        assert!(midi.supports_midi());
+        assert!(midi.is_midi_sequence());
+
+        // Declaring MIDI support on a non-sequence buffer type is not a MIDI
+        // sequence, so it must not be wired up as one.
+        let mut non_sequence = midi.clone();
+        non_sequence.atom_buffer_types = vec![uri::LV2_ATOM_NS.to_string() + "Chunk"];
+        assert!(non_sequence.supports_midi());
+        assert!(!non_sequence.is_midi_sequence());
+
+        // A sequence that does not declare MIDI support carries other events.
+        let mut non_midi = midi.clone();
+        non_midi.atom_supports = vec![uri::LV2_ATOM_NS.to_string() + "Object"];
+        assert!(!non_midi.supports_midi());
+        assert!(!non_midi.is_midi_sequence());
+
+        // Non-atom ports are never MIDI sequences even if the metadata is set.
+        let mut not_atom = midi.clone();
+        not_atom.is_atom = false;
+        assert!(!not_atom.is_midi_sequence());
     }
 
     #[test]

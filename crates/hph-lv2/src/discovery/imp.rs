@@ -161,6 +161,16 @@ fn first_nodes_string(nodes: &OwnedNodes) -> Option<String> {
     }
 }
 
+fn port_value_strings(
+    plugin: *const LilvPlugin,
+    port: *const LilvPort,
+    predicate: &OwnedNode,
+) -> Vec<String> {
+    let values =
+        OwnedNodes::from_raw(unsafe { lilv_port_get_value(plugin, port, predicate.as_ptr()) });
+    collection_strings(&values)
+}
+
 fn first_port_value_string(
     plugin: *const LilvPlugin,
     port: *const LilvPort,
@@ -387,8 +397,21 @@ unsafe fn describe_port(
     let control = uri_node(world, uri::LV2_CONTROL_PORT)?;
     let cv = uri_node(world, uri::LV2_CV_PORT)?;
     let atom = uri_node(world, uri::LV2_ATOM_PORT)?;
-    let midi = uri_node(world, uri::LV2_MIDI_EVENT)?;
+    let buffer_type = uri_node(world, uri::LV2_ATOM_BUFFER_TYPE)?;
+    let supports = uri_node(world, uri::LV2_ATOM_SUPPORTS)?;
     let group_predicate = uri_node(world, uri::LV2_PORT_GROUP)?;
+
+    let is_atom = lilv_port_is_a(plugin, port, atom.as_ptr());
+    let atom_buffer_types = if is_atom {
+        port_value_strings(plugin, port, &buffer_type)
+    } else {
+        Vec::new()
+    };
+    let atom_supports = if is_atom {
+        port_value_strings(plugin, port, &supports)
+    } else {
+        Vec::new()
+    };
 
     let name_node = OwnedNode::from_raw(lilv_port_get_name(plugin, port));
 
@@ -405,8 +428,9 @@ unsafe fn describe_port(
         is_audio: lilv_port_is_a(plugin, port, audio.as_ptr()),
         is_control: lilv_port_is_a(plugin, port, control.as_ptr()),
         is_cv: lilv_port_is_a(plugin, port, cv.as_ptr()),
-        is_atom: lilv_port_is_a(plugin, port, atom.as_ptr()),
-        supports_midi: lilv_port_supports_event(plugin, port, midi.as_ptr()),
+        is_atom,
+        atom_buffer_types,
+        atom_supports,
         group: port_group(world, plugin, port, &group_predicate),
         default: range_value(OwnedNode::from_raw(def_ptr)),
         min: range_value(OwnedNode::from_raw(min_ptr)),
