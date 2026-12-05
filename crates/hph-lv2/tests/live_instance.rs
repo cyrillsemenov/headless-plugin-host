@@ -16,9 +16,13 @@ use hph_lv2::Lv2Bundle;
 use support::{temp_bundle, PLUGIN_URI};
 
 fn gain_event(value: f64) -> ProcessEvent {
+    param_event(2, value)
+}
+
+fn param_event(param_id: u32, value: f64) -> ProcessEvent {
     ProcessEvent::ParamValue {
         sample_offset: 0,
-        param_id: 2,
+        param_id,
         note_id: -1,
         port_index: -1,
         channel: -1,
@@ -50,11 +54,22 @@ fn lv2_bundle_reports_ports_params_and_latency_probe() -> Result<(), Box<dyn std
     assert!(!audio_ports[1].is_input && audio_ports[1].is_main);
 
     let params = instance.params();
-    assert_eq!(params.len(), 1);
+    assert_eq!(params.len(), 2);
     assert_eq!(params[0].id, 2);
     assert_eq!(params[0].default_value, 0.5);
     assert!(params[0].flags.is_automatable);
+    assert!(!params[0].flags.is_readonly);
+
+    assert_eq!(params[1].id, 8);
+    assert_eq!(params[1].name, "Meter");
+    assert_eq!(params[1].min_value, 0.0);
+    assert_eq!(params[1].max_value, 1.0);
+    assert_eq!(params[1].default_value, 0.0);
+    assert!(params[1].flags.is_readonly);
+    assert!(!params[1].flags.is_automatable);
+
     assert_eq!(instance.get_param_value(2), Some(0.5));
+    assert_eq!(instance.get_param_value(8), Some(0.0));
     assert_eq!(instance.get_param_value(3), None);
     assert_eq!(instance.latency_samples(), Some(0));
 
@@ -62,6 +77,70 @@ fn lv2_bundle_reports_ports_params_and_latency_probe() -> Result<(), Box<dyn std
     assert!(probes.iter().any(|probe| {
         probe.name == "latency-reporting" && probe.supported && probe.valid_vtable
     }));
+
+    Ok(())
+}
+
+#[test]
+fn lv2_output_control_is_readonly_and_polls_after_run() -> Result<(), Box<dyn std::error::Error>> {
+    let bundle_dir = temp_bundle(None)?;
+    let bundle = Lv2Bundle::load(&bundle_dir.dir)?;
+    let mut instance = bundle.create_instance(Some(PLUGIN_URI))?;
+    let mut out_events = Vec::new();
+
+    let meter = instance
+        .params()
+        .into_iter()
+        .find(|p| p.id == 8)
+        .expect("meter should be exposed as a parameter");
+    assert!(meter.flags.is_readonly);
+    assert!(!meter.flags.is_automatable);
+    assert_eq!(instance.get_param_value(8), Some(0.0));
+
+    match instance.flush_params(&[param_event(8, 0.75)], &mut out_events) {
+        Err(HostError::Unsupported(_)) => {}
+        other => {
+            return Err(
+                format!("expected Unsupported for output control write, got {other:?}").into(),
+            )
+        }
+    }
+    assert_eq!(instance.get_param_value(8), Some(0.0));
+
+    instance.activate(48_000.0, 1, 512)?;
+    instance.start_processing()?;
+
+    let input = vec![1.0f32; 64];
+    let mut output = vec![0.0f32; input.len()];
+    {
+        let inputs: [&[f32]; 1] = [&input];
+        let mut outputs: [&mut [f32]; 1] = [&mut output];
+        let mut buffers = AudioProcessBuffers {
+            inputs: &inputs,
+            outputs: &mut outputs,
+            num_frames: input.len(),
+            steady_time: 0,
+        };
+        instance.process(&mut buffers, &[], &mut out_events)?;
+    }
+    assert_eq!(instance.get_param_value(8), Some(0.5));
+
+    output.fill(0.0);
+    {
+        let inputs: [&[f32]; 1] = [&input];
+        let mut outputs: [&mut [f32]; 1] = [&mut output];
+        let mut buffers = AudioProcessBuffers {
+            inputs: &inputs,
+            outputs: &mut outputs,
+            num_frames: input.len(),
+            steady_time: 64,
+        };
+        instance.process(&mut buffers, &[gain_event(0.25)], &mut out_events)?;
+    }
+    assert_eq!(instance.get_param_value(8), Some(0.25));
+
+    instance.stop_processing();
+    instance.deactivate();
 
     Ok(())
 }

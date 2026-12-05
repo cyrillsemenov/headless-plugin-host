@@ -252,6 +252,14 @@ pub fn temp_bundle(
              \x20       pg:group <http://hph.example.org/lv2/step1#outputGroup> ;\n\
              \x20       lv2:designation pg:right\n\
              \x20   ] ;\n\
+             \x20   lv2:port [\n\
+             \x20       a lv2:OutputPort , lv2:ControlPort ;\n\
+             \x20       lv2:index 8 ;\n\
+             \x20       lv2:symbol \"meter\" ;\n\
+             \x20       lv2:name \"Meter\" ;\n\
+             \x20       lv2:minimum 0.0 ;\n\
+             \x20       lv2:maximum 1.0\n\
+             \x20   ] ;\n\
              \x20   lv2:binary <{binary_uri}> .\n"
         ),
     )?;
