@@ -41,7 +41,13 @@ fn lv2_bundle_reports_ports_params_and_latency_probe() -> Result<(), Box<dyn std
     let audio_ports = instance.audio_ports();
     assert_eq!(audio_ports.len(), 2);
     assert_eq!(audio_ports[0].index, 0);
-    assert_eq!(audio_ports[1].index, 1);
+    assert_eq!(audio_ports[0].name, "Input");
+    assert_eq!(audio_ports[0].channel_count, 2);
+    assert!(audio_ports[0].is_input && audio_ports[0].is_main);
+    assert_eq!(audio_ports[1].index, 0);
+    assert_eq!(audio_ports[1].name, "Output");
+    assert_eq!(audio_ports[1].channel_count, 2);
+    assert!(!audio_ports[1].is_input && audio_ports[1].is_main);
 
     let params = instance.params();
     assert_eq!(params.len(), 1);
@@ -197,6 +203,43 @@ fn lv2_flush_and_process_param_events_change_output() -> Result<(), Box<dyn std:
     assert_eq!(instance.get_param_value(2), Some(0.75));
     assert_eq!(output, vec![1.5f32; input.len()]);
     assert_eq!(instance.latency_samples(), Some(64));
+
+    instance.stop_processing();
+    instance.deactivate();
+
+    Ok(())
+}
+
+#[test]
+fn lv2_stereo_bus_groups_keep_channels_separate() -> Result<(), Box<dyn std::error::Error>> {
+    let bundle_dir = temp_bundle(None)?;
+    let bundle = Lv2Bundle::load(&bundle_dir.dir)?;
+    let mut instance = bundle.create_instance(Some(PLUGIN_URI))?;
+
+    let left: Vec<f32> = vec![1.0; 64];
+    let right: Vec<f32> = vec![2.0; 64];
+    let mut out_left = vec![0.0f32; 64];
+    let mut out_right = vec![0.0f32; 64];
+
+    let status = {
+        let inputs: [&[f32]; 2] = [&left, &right];
+        let mut outputs: [&mut [f32]; 2] = [&mut out_left, &mut out_right];
+        let mut buffers = AudioProcessBuffers {
+            inputs: &inputs,
+            outputs: &mut outputs,
+            num_frames: left.len(),
+            steady_time: 0,
+        };
+        let mut out_events = Vec::new();
+
+        instance.activate(48_000.0, 1, 512)?;
+        instance.start_processing()?;
+        instance.process(&mut buffers, &[], &mut out_events)?
+    };
+
+    assert_eq!(status, ProcessStatus::Continue);
+    assert_eq!(out_left, vec![0.5f32; 64]);
+    assert_eq!(out_right, vec![1.0f32; 64]);
 
     instance.stop_processing();
     instance.deactivate();

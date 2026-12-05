@@ -1,7 +1,8 @@
 //! Real `lilv` implementation of LV2 discovery.
 
 use super::{
-    DiscoveredBundle, DiscoveredPlugin, DiscoveredPort, InstantiatedPlugin, LilvDiscovery,
+    DiscoveredBundle, DiscoveredPlugin, DiscoveredPort, DiscoveredPortGroup, InstantiatedPlugin,
+    LilvDiscovery,
 };
 use crate::features::HostFeatures;
 use crate::uri;
@@ -142,23 +143,61 @@ fn collection_strings(nodes: &OwnedNodes) -> Vec<String> {
     out
 }
 
-fn first_value_string(plugin: *const LilvPlugin, predicate: &OwnedNode) -> Option<String> {
-    let values = OwnedNodes::from_raw(unsafe { lilv_plugin_get_value(plugin, predicate.as_ptr()) });
-    if values.0.is_null() {
+fn first_nodes_string(nodes: &OwnedNodes) -> Option<String> {
+    if nodes.0.is_null() {
         return None;
     }
     unsafe {
-        let iter = lilv_nodes_begin(values.0);
-        if lilv_nodes_is_end(values.0, iter) {
+        let iter = lilv_nodes_begin(nodes.0);
+        if lilv_nodes_is_end(nodes.0, iter) {
             return None;
         }
-        let node = lilv_nodes_get(values.0, iter);
+        let node = lilv_nodes_get(nodes.0, iter);
         if node.is_null() {
             None
         } else {
             Some(node_string(node))
         }
     }
+}
+
+fn first_port_value_string(
+    plugin: *const LilvPlugin,
+    port: *const LilvPort,
+    predicate: &OwnedNode,
+) -> Option<String> {
+    let values =
+        OwnedNodes::from_raw(unsafe { lilv_port_get_value(plugin, port, predicate.as_ptr()) });
+    first_nodes_string(&values)
+}
+
+fn port_group(
+    world: &World,
+    plugin: *const LilvPlugin,
+    port: *const LilvPort,
+    predicate: &OwnedNode,
+) -> Option<DiscoveredPortGroup> {
+    let uri = first_port_value_string(plugin, port, predicate)?;
+    if uri.is_empty() {
+        return None;
+    }
+    let group_node = uri_node(world, &uri).ok()?;
+    let name_predicate = uri_node(world, uri::LV2_NAME).ok()?;
+    let name_node = OwnedNode::from_raw(unsafe {
+        lilv_world_get(
+            world.0,
+            group_node.as_ptr(),
+            name_predicate.as_ptr(),
+            std::ptr::null(),
+        )
+    });
+    let name = unsafe { node_string(name_node.as_ptr()) };
+    Some(DiscoveredPortGroup { uri, name })
+}
+
+fn first_value_string(plugin: *const LilvPlugin, predicate: &OwnedNode) -> Option<String> {
+    let values = OwnedNodes::from_raw(unsafe { lilv_plugin_get_value(plugin, predicate.as_ptr()) });
+    first_nodes_string(&values)
 }
 
 fn range_value(node: OwnedNode) -> Option<f64> {
@@ -315,6 +354,13 @@ unsafe fn describe_plugin(
         None
     };
 
+    let main_input_group = uri_node(world, uri::LV2_MAIN_INPUT)
+        .ok()
+        .and_then(|predicate| first_value_string(plugin, &predicate));
+    let main_output_group = uri_node(world, uri::LV2_MAIN_OUTPUT)
+        .ok()
+        .and_then(|predicate| first_value_string(plugin, &predicate));
+
     Ok(DiscoveredPlugin {
         uri: node_string(lilv_plugin_get_uri(plugin)),
         name: node_string(name_node.as_ptr()),
@@ -323,6 +369,8 @@ unsafe fn describe_plugin(
         description: first_value_string(plugin, &description_pred).unwrap_or_default(),
         required_features: collection_strings(&required),
         optional_features: collection_strings(&optional),
+        main_input_group,
+        main_output_group,
         latency_port_index,
         ports,
     })
@@ -340,6 +388,7 @@ unsafe fn describe_port(
     let cv = uri_node(world, uri::LV2_CV_PORT)?;
     let atom = uri_node(world, uri::LV2_ATOM_PORT)?;
     let midi = uri_node(world, uri::LV2_MIDI_EVENT)?;
+    let group_predicate = uri_node(world, uri::LV2_PORT_GROUP)?;
 
     let name_node = OwnedNode::from_raw(lilv_port_get_name(plugin, port));
 
@@ -358,6 +407,7 @@ unsafe fn describe_port(
         is_cv: lilv_port_is_a(plugin, port, cv.as_ptr()),
         is_atom: lilv_port_is_a(plugin, port, atom.as_ptr()),
         supports_midi: lilv_port_supports_event(plugin, port, midi.as_ptr()),
+        group: port_group(world, plugin, port, &group_predicate),
         default: range_value(OwnedNode::from_raw(def_ptr)),
         min: range_value(OwnedNode::from_raw(min_ptr)),
         max: range_value(OwnedNode::from_raw(max_ptr)),

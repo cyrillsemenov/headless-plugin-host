@@ -22,6 +22,20 @@ use hph_lv2_sys::{LilvInstance, Lv2Descriptor, Lv2Handle, Lv2StateInterface};
 use std::ffi::{c_void, CString};
 use std::path::Path;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DiscoveredPortGroup {
+    pub uri: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DiscoveredAudioBus {
+    pub name: String,
+    pub is_input: bool,
+    pub is_main: bool,
+    pub port_indices: Vec<u32>,
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct DiscoveredPort {
     pub index: u32,
@@ -33,6 +47,7 @@ pub(crate) struct DiscoveredPort {
     pub is_cv: bool,
     pub is_atom: bool,
     pub supports_midi: bool,
+    pub group: Option<DiscoveredPortGroup>,
     pub default: Option<f64>,
     pub min: Option<f64>,
     pub max: Option<f64>,
@@ -47,6 +62,8 @@ pub(crate) struct DiscoveredPlugin {
     pub description: String,
     pub required_features: Vec<String>,
     pub optional_features: Vec<String>,
+    pub main_input_group: Option<String>,
+    pub main_output_group: Option<String>,
     pub latency_port_index: Option<u32>,
     pub ports: Vec<DiscoveredPort>,
 }
@@ -70,6 +87,117 @@ impl DiscoveredPlugin {
             out.push(format!("optional:{feature}"));
         }
         out
+    }
+
+    /// Group LV2's per-channel audio ports into hph's bus-oriented model.
+    ///
+    /// Ports that declare the same `pg:group` become one bus. When no port in a
+    /// direction declares a group, all ports in that direction form one bus,
+    /// which is the useful default for stereo/multichannel plugins that omit
+    /// port-group metadata. The `pg:mainInput`/`pg:mainOutput` groups are
+    /// preferred for `is_main`; otherwise the first group in each direction is
+    /// treated as main.
+    pub(crate) fn audio_buses(&self) -> Vec<DiscoveredAudioBus> {
+        let mut buses = Vec::new();
+
+        for is_input in [true, false] {
+            let ports: Vec<&DiscoveredPort> = self
+                .ports
+                .iter()
+                .filter(|port| port.is_audio && port.is_input == is_input)
+                .collect();
+            if ports.is_empty() {
+                continue;
+            }
+
+            let main_group = if is_input {
+                self.main_input_group.as_deref()
+            } else {
+                self.main_output_group.as_deref()
+            };
+
+            if ports.iter().any(|port| port.group.is_some()) {
+                let mut groups: Vec<(Option<String>, String, Vec<&DiscoveredPort>)> = Vec::new();
+                for port in &ports {
+                    let key = port.group.as_ref().map(|group| group.uri.clone());
+                    if let Some(group) = groups
+                        .iter_mut()
+                        .find(|(uri, _, _)| uri.as_ref() == key.as_ref())
+                    {
+                        group.2.push(*port);
+                    } else {
+                        let name = port
+                            .group
+                            .as_ref()
+                            .map(|group| group.name.clone())
+                            .filter(|name| !name.is_empty())
+                            .unwrap_or_else(|| port.name.clone());
+                        groups.push((key, name, vec![*port]));
+                    }
+                }
+
+                groups.sort_unstable_by_key(|(_, _, members)| {
+                    members
+                        .iter()
+                        .map(|port| port.index)
+                        .min()
+                        .unwrap_or(u32::MAX)
+                });
+
+                let main_matches = main_group.is_some_and(|main| {
+                    groups
+                        .iter()
+                        .any(|(uri, _, _)| uri.as_deref() == Some(main))
+                });
+                let mut main_assigned = false;
+
+                for (uri, name, mut members) in groups {
+                    members.sort_unstable_by_key(|port| port.index);
+                    let is_main = match main_group {
+                        Some(main) if main_matches => uri.as_deref() == Some(main),
+                        _ => !main_assigned,
+                    };
+                    if is_main {
+                        main_assigned = true;
+                    }
+                    buses.push(DiscoveredAudioBus {
+                        name,
+                        is_input,
+                        is_main,
+                        port_indices: members.iter().map(|port| port.index).collect(),
+                    });
+                }
+            } else {
+                let mut members = ports;
+                members.sort_unstable_by_key(|port| port.index);
+                let name = members
+                    .first()
+                    .map(|port| port.name.clone())
+                    .unwrap_or_default();
+                buses.push(DiscoveredAudioBus {
+                    name,
+                    is_input,
+                    is_main: true,
+                    port_indices: members.iter().map(|port| port.index).collect(),
+                });
+            }
+        }
+
+        buses
+    }
+
+    /// Audio port indices flattened in bus/channel order for `connect_port`.
+    pub(crate) fn audio_port_indices(&self) -> (Vec<u32>, Vec<u32>) {
+        let mut inputs = Vec::new();
+        let mut outputs = Vec::new();
+        for bus in self.audio_buses() {
+            if bus.is_input {
+                inputs.extend(bus.port_indices);
+            } else {
+                outputs.extend(bus.port_indices);
+            }
+        }
+        (inputs, outputs)
     }
 }
 
@@ -153,22 +281,6 @@ impl InstantiatedPlugin {
     /// Host features owned by this instance.
     pub(crate) fn features(&self) -> &crate::features::HostFeatures {
         &self.features
-    }
-
-    /// Audio port indices ordered as hph should map its planar buffers.
-    pub(crate) fn audio_port_indices(ports: &[DiscoveredPort]) -> (Vec<u32>, Vec<u32>) {
-        let mut inputs = Vec::new();
-        let mut outputs = Vec::new();
-        for port in ports.iter().filter(|port| port.is_audio) {
-            if port.is_input {
-                inputs.push(port.index);
-            } else {
-                outputs.push(port.index);
-            }
-        }
-        inputs.sort_unstable();
-        outputs.sort_unstable();
-        (inputs, outputs)
     }
 
     fn instance_parts(&self) -> HostResult<(&Lv2Descriptor, Lv2Handle)> {
@@ -322,9 +434,23 @@ mod tests {
             description: String::new(),
             required_features: required.iter().map(|s| (*s).to_string()).collect(),
             optional_features: optional.iter().map(|s| (*s).to_string()).collect(),
+            main_input_group: None,
+            main_output_group: None,
             latency_port_index: None,
             ports: Vec::new(),
         }
+    }
+
+    fn plugin_with_ports(
+        ports: Vec<DiscoveredPort>,
+        main_input_group: Option<&str>,
+        main_output_group: Option<&str>,
+    ) -> DiscoveredPlugin {
+        let mut plugin = plugin_with_features(&[], &[]);
+        plugin.ports = ports;
+        plugin.main_input_group = main_input_group.map(str::to_string);
+        plugin.main_output_group = main_output_group.map(str::to_string);
+        plugin
     }
 
     #[test]
@@ -358,25 +484,111 @@ mod tests {
             is_cv: false,
             is_atom: false,
             supports_midi: false,
+            group: None,
             default: None,
             min: None,
             max: None,
         }
     }
 
+    fn grouped_audio_port(
+        index: u32,
+        is_input: bool,
+        group_uri: &str,
+        group_name: &str,
+    ) -> DiscoveredPort {
+        DiscoveredPort {
+            group: Some(DiscoveredPortGroup {
+                uri: group_uri.into(),
+                name: group_name.into(),
+            }),
+            ..audio_port(index, is_input)
+        }
+    }
+
     #[test]
     fn audio_port_indices_are_sorted_by_lv2_index() {
-        let ports = vec![
-            audio_port(2, false),
-            DiscoveredPort {
-                is_audio: false,
-                ..audio_port(1, true)
-            },
-            audio_port(0, true),
-        ];
-        let (inputs, outputs) = InstantiatedPlugin::audio_port_indices(&ports);
+        let plugin = plugin_with_ports(
+            vec![
+                audio_port(2, false),
+                DiscoveredPort {
+                    is_audio: false,
+                    ..audio_port(1, true)
+                },
+                audio_port(0, true),
+            ],
+            None,
+            None,
+        );
+        let (inputs, outputs) = plugin.audio_port_indices();
         assert_eq!(inputs, vec![0]);
         assert_eq!(outputs, vec![2]);
+    }
+
+    #[test]
+    fn audio_buses_group_stereo_channels_and_use_main_metadata() {
+        let plugin = plugin_with_ports(
+            vec![
+                grouped_audio_port(0, true, "urn:test:in", "Input"),
+                grouped_audio_port(1, true, "urn:test:in", "Input"),
+                grouped_audio_port(2, false, "urn:test:out", "Output"),
+                grouped_audio_port(3, false, "urn:test:out", "Output"),
+            ],
+            Some("urn:test:in"),
+            Some("urn:test:out"),
+        );
+
+        let buses = plugin.audio_buses();
+        assert_eq!(buses.len(), 2);
+        assert_eq!(buses[0].name, "Input");
+        assert!(buses[0].is_input && buses[0].is_main);
+        assert_eq!(buses[0].port_indices, vec![0, 1]);
+        assert_eq!(buses[1].name, "Output");
+        assert!(!buses[1].is_input && buses[1].is_main);
+        assert_eq!(buses[1].port_indices, vec![2, 3]);
+
+        let (inputs, outputs) = plugin.audio_port_indices();
+        assert_eq!(inputs, vec![0, 1]);
+        assert_eq!(outputs, vec![2, 3]);
+    }
+
+    #[test]
+    fn audio_buses_form_one_bus_per_direction_without_group_metadata() {
+        let plugin = plugin_with_ports(
+            vec![
+                audio_port(0, true),
+                audio_port(1, true),
+                audio_port(2, false),
+                audio_port(3, false),
+            ],
+            None,
+            None,
+        );
+
+        let buses = plugin.audio_buses();
+        assert_eq!(buses.len(), 2);
+        assert!(buses[0].is_input && buses[0].is_main);
+        assert_eq!(buses[0].port_indices, vec![0, 1]);
+        assert!(!buses[1].is_input && buses[1].is_main);
+        assert_eq!(buses[1].port_indices, vec![2, 3]);
+    }
+
+    #[test]
+    fn audio_buses_fall_back_to_first_group_as_main() {
+        let plugin = plugin_with_ports(
+            vec![
+                grouped_audio_port(0, true, "urn:test:aux", "Aux"),
+                grouped_audio_port(1, true, "urn:test:main", "Main"),
+            ],
+            Some("urn:test:missing"),
+            None,
+        );
+
+        let buses = plugin.audio_buses();
+        assert_eq!(buses.len(), 2);
+        assert_eq!(buses[0].name, "Aux");
+        assert!(buses[0].is_main);
+        assert!(!buses[1].is_main);
     }
 
     #[test]

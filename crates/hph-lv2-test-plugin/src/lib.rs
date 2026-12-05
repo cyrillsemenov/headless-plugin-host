@@ -1,11 +1,13 @@
 //! Minimal native LV2 plugin used by `hph-lv2` live-instance tests.
 //!
-//! It checks the URID feature ABI, then exposes one audio input, one audio
-//! output, one gain control port, one latency control port, and MIDI input and
-//! output atom ports. `run()` multiplies input samples by the connected control
-//! value, copies the input atom sequence to the output sequence, and reports a
-//! fixed latency so host parameter, MIDI, and latency routing can be verified
-//! with real `lilv`.
+//! It checks the URID feature ABI, then exposes stereo audio input/output,
+//! a gain control port, a latency control port, and MIDI input and output atom
+//! ports. The right audio channels use separate port indices (`6`/`7`) so the
+//! host's port-group mapping is exercised across non-contiguous indices.
+//! `run()` multiplies input samples by the connected control value per channel,
+//! copies the input atom sequence to the output sequence, and reports a fixed
+//! latency so host parameter, MIDI, and latency routing can be verified with
+//! real `lilv`.
 //!
 //! The state extension stores the effective gain both as a POD property and as
 //! a file created through `state#makePath`. Restoring the file (or, when no
@@ -48,7 +50,9 @@ const SEQUENCE_HEADER_BYTES: usize = size_of::<Lv2AtomSequence>();
 
 struct PluginState {
     input: *mut f32,
+    input_right: *mut f32,
     output: *mut f32,
+    output_right: *mut f32,
     gain: *mut f32,
     latency: *mut f32,
     midi_in: *mut u8,
@@ -546,7 +550,9 @@ unsafe extern "C" fn instantiate(
     };
     Box::into_raw(Box::new(PluginState {
         input: std::ptr::null_mut(),
+        input_right: std::ptr::null_mut(),
         output: std::ptr::null_mut(),
+        output_right: std::ptr::null_mut(),
         gain: std::ptr::null_mut(),
         latency: std::ptr::null_mut(),
         midi_in: std::ptr::null_mut(),
@@ -572,6 +578,8 @@ unsafe extern "C" fn connect_port(handle: Lv2Handle, port: u32, data: *mut c_voi
         3 => state.latency = data as *mut f32,
         4 => state.midi_in = data as *mut u8,
         5 => state.midi_out = data as *mut u8,
+        6 => state.input_right = data as *mut f32,
+        7 => state.output_right = data as *mut f32,
         _ => {}
     }
 }
@@ -584,18 +592,34 @@ unsafe extern "C" fn activate(handle: Lv2Handle) {
     }
 }
 
+/// Apply `gain` from one input buffer to one output buffer.
+///
 /// # Safety
-/// `handle` must be an activated handle returned by `instantiate`, with both
-/// audio ports connected to buffers of at least `sample_count` frames. If no
-/// gain control port is connected, `DEFAULT_GAIN` is used. When a latency
-/// control port is connected, `LATENCY_FRAMES` is written to it. Connected atom
-/// ports must use buffers of at least `ATOM_BUFFER_BYTES` bytes.
+/// `input` and `output` must either be null or point to at least `frames`
+/// readable/writable `f32` values respectively.
+unsafe fn apply_gain_channel(input: *const f32, output: *mut f32, frames: usize, gain: f32) {
+    if input.is_null() || output.is_null() {
+        return;
+    }
+    let input = std::slice::from_raw_parts(input, frames);
+    let output = std::slice::from_raw_parts_mut(output, frames);
+    for (dst, src) in output.iter_mut().zip(input) {
+        *dst = *src * gain;
+    }
+}
+
+/// # Safety
+/// `handle` must be an activated handle returned by `instantiate`, with each
+/// audio port either connected to a buffer of at least `sample_count` frames or
+/// left null. If no gain control port is connected, `DEFAULT_GAIN` is used.
+/// When a latency control port is connected, `LATENCY_FRAMES` is written to it.
+/// Connected atom ports must use buffers of at least `ATOM_BUFFER_BYTES` bytes.
 unsafe extern "C" fn run(handle: Lv2Handle, sample_count: u32) {
     if handle.is_null() {
         return;
     }
     let state = &mut *(handle as *mut PluginState);
-    if !state.activated || state.input.is_null() || state.output.is_null() {
+    if !state.activated {
         return;
     }
     if sample_count > state.max_block_frames {
@@ -606,11 +630,9 @@ unsafe extern "C" fn run(handle: Lv2Handle, sample_count: u32) {
     if !state.latency.is_null() {
         *state.latency = LATENCY_FRAMES;
     }
-    let input = std::slice::from_raw_parts(state.input, sample_count as usize);
-    let output = std::slice::from_raw_parts_mut(state.output, sample_count as usize);
-    for (dst, src) in output.iter_mut().zip(input) {
-        *dst = *src * gain;
-    }
+    let frames = sample_count as usize;
+    apply_gain_channel(state.input, state.output, frames, gain);
+    apply_gain_channel(state.input_right, state.output_right, frames, gain);
     echo_atom_sequence(state.midi_in, state.midi_out);
 }
 

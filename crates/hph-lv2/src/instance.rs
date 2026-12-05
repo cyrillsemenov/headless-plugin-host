@@ -116,7 +116,7 @@ impl Lv2PluginInstance {
         plugin: DiscoveredPlugin,
         bundle_dir: PathBuf,
     ) -> Self {
-        let (audio_inputs, audio_outputs) = InstantiatedPlugin::audio_port_indices(&plugin.ports);
+        let (audio_inputs, audio_outputs) = plugin.audio_port_indices();
         let latency_port = plugin.latency_port_index;
         let mut control_ports: Vec<(u32, f32)> = plugin
             .ports
@@ -352,26 +352,25 @@ impl PluginInstance for Lv2PluginInstance {
         let mut input_index = 0;
         let mut output_index = 0;
         self.plugin
-            .ports
-            .iter()
-            .filter(|port| port.is_audio)
-            .map(|port| {
-                let is_main = if port.is_input {
-                    let main = input_index == 0;
+            .audio_buses()
+            .into_iter()
+            .map(|bus| {
+                let index = if bus.is_input {
+                    let index = input_index;
                     input_index += 1;
-                    main
+                    index
                 } else {
-                    let main = output_index == 0;
+                    let index = output_index;
                     output_index += 1;
-                    main
+                    index
                 };
                 AudioPortInfo {
-                    id: port.index,
-                    index: port.index,
-                    name: port.name.clone(),
-                    is_input: port.is_input,
-                    channel_count: 1,
-                    is_main,
+                    id: bus.port_indices.first().copied().unwrap_or(0),
+                    index,
+                    name: bus.name,
+                    is_input: bus.is_input,
+                    channel_count: bus.port_indices.len() as u32,
+                    is_main: bus.is_main,
                     port_type: "audio".into(),
                     in_place_pair_id: None,
                     prefers_64bit: false,
@@ -673,6 +672,7 @@ mod tests {
                 is_cv: false,
                 is_atom: false,
                 supports_midi: false,
+                group: None,
                 default: None,
                 min: None,
                 max: None,
@@ -687,6 +687,7 @@ mod tests {
                 is_cv: false,
                 is_atom: false,
                 supports_midi: false,
+                group: None,
                 default: None,
                 min: None,
                 max: None,
@@ -701,6 +702,7 @@ mod tests {
                 is_cv: false,
                 is_atom: false,
                 supports_midi: false,
+                group: None,
                 default: Some(0.25),
                 min: Some(0.0),
                 max: Some(1.0),
@@ -717,6 +719,7 @@ mod tests {
                 is_cv: false,
                 is_atom: false,
                 supports_midi: false,
+                group: None,
                 default: None,
                 min: None,
                 max: None,
@@ -730,6 +733,8 @@ mod tests {
             description: String::new(),
             required_features: Vec::new(),
             optional_features: Vec::new(),
+            main_input_group: None,
+            main_output_group: None,
             latency_port_index,
             ports,
         };
@@ -762,6 +767,7 @@ mod tests {
             is_cv: false,
             is_atom: true,
             supports_midi,
+            group: None,
             default: None,
             min: None,
             max: None,

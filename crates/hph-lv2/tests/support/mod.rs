@@ -168,6 +168,15 @@ pub fn temp_bundle(
              @prefix midi: <http://lv2plug.in/ns/ext/midi#> .\n\
              @prefix opts: <http://lv2plug.in/ns/ext/options#> .\n\
              @prefix bufs: <http://lv2plug.in/ns/ext/buf-size#> .\n\
+             @prefix pg: <http://lv2plug.in/ns/ext/port-groups#> .\n\
+             \n\
+             <http://hph.example.org/lv2/step1#inputGroup>\n\
+             \x20   a pg:InputGroup ;\n\
+             \x20   lv2:name \"Input\" .\n\
+             \n\
+             <http://hph.example.org/lv2/step1#outputGroup>\n\
+             \x20   a pg:OutputGroup ;\n\
+             \x20   lv2:name \"Output\" .\n\
              \n\
              <{PLUGIN_URI}>\n\
              \x20   a lv2:Plugin ;\n\
@@ -175,19 +184,25 @@ pub fn temp_bundle(
              \x20   lv2:requiredFeature {required_features} ;\n\
              \x20   opts:supportedOption bufs:maxBlockLength ;\n\
              \x20   lv2:extensionData state:Interface ;\n\
+             \x20   pg:mainInput <http://hph.example.org/lv2/step1#inputGroup> ;\n\
+             \x20   pg:mainOutput <http://hph.example.org/lv2/step1#outputGroup> ;\n\
              \x20   lv2:minorVersion 1 ;\n\
              \x20   lv2:microVersion 0 ;\n\
              \x20   lv2:port [\n\
              \x20       a lv2:InputPort , lv2:AudioPort ;\n\
              \x20       lv2:index 0 ;\n\
              \x20       lv2:symbol \"in\" ;\n\
-             \x20       lv2:name \"Input\"\n\
+             \x20       lv2:name \"Input\" ;\n\
+             \x20       pg:group <http://hph.example.org/lv2/step1#inputGroup> ;\n\
+             \x20       lv2:designation pg:left\n\
              \x20   ] ;\n\
              \x20   lv2:port [\n\
              \x20       a lv2:OutputPort , lv2:AudioPort ;\n\
              \x20       lv2:index 1 ;\n\
              \x20       lv2:symbol \"out\" ;\n\
-             \x20       lv2:name \"Output\"\n\
+             \x20       lv2:name \"Output\" ;\n\
+             \x20       pg:group <http://hph.example.org/lv2/step1#outputGroup> ;\n\
+             \x20       lv2:designation pg:left\n\
              \x20   ] ;\n\
              \x20   lv2:port [\n\
              \x20       a lv2:InputPort , lv2:ControlPort ;\n\
@@ -220,6 +235,22 @@ pub fn temp_bundle(
              \x20       lv2:name \"MIDI Out\" ;\n\
              \x20       atom:bufferType atom:Sequence ;\n\
              \x20       atom:supports midi:MidiEvent\n\
+             \x20   ] ;\n\
+             \x20   lv2:port [\n\
+             \x20       a lv2:InputPort , lv2:AudioPort ;\n\
+             \x20       lv2:index 6 ;\n\
+             \x20       lv2:symbol \"inRight\" ;\n\
+             \x20       lv2:name \"Input Right\" ;\n\
+             \x20       pg:group <http://hph.example.org/lv2/step1#inputGroup> ;\n\
+             \x20       lv2:designation pg:right\n\
+             \x20   ] ;\n\
+             \x20   lv2:port [\n\
+             \x20       a lv2:OutputPort , lv2:AudioPort ;\n\
+             \x20       lv2:index 7 ;\n\
+             \x20       lv2:symbol \"outRight\" ;\n\
+             \x20       lv2:name \"Output Right\" ;\n\
+             \x20       pg:group <http://hph.example.org/lv2/step1#outputGroup> ;\n\
+             \x20       lv2:designation pg:right\n\
              \x20   ] ;\n\
              \x20   lv2:binary <{binary_uri}> .\n"
         ),

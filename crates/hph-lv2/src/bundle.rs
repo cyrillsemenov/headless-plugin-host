@@ -200,6 +200,8 @@ mod tests {
             description: "Fake discovery result".into(),
             required_features: required.iter().map(|s| (*s).to_string()).collect(),
             optional_features: vec!["http://example.org/optional".into()],
+            main_input_group: None,
+            main_output_group: None,
             latency_port_index: None,
             ports: vec![DiscoveredPort {
                 index: 0,
@@ -211,6 +213,7 @@ mod tests {
                 is_cv: false,
                 is_atom: false,
                 supports_midi: false,
+                group: None,
                 default: Some(0.5),
                 min: Some(0.0),
                 max: Some(1.0),

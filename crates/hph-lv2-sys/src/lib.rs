@@ -323,6 +323,12 @@ extern "C" {
     pub fn lilv_world_load_specifications(world: *mut LilvWorld);
     pub fn lilv_world_load_plugin_classes(world: *mut LilvWorld);
     pub fn lilv_world_get_all_plugins(world: *const LilvWorld) -> *const LilvPlugins;
+    pub fn lilv_world_get(
+        world: *const LilvWorld,
+        subject: *const LilvNode,
+        predicate: *const LilvNode,
+        object: *const LilvNode,
+    ) -> *mut LilvNode;
 
     pub fn lilv_plugins_size(collection: *const LilvPlugins) -> u32;
     pub fn lilv_plugins_begin(collection: *const LilvPlugins) -> *mut LilvIter;
@@ -387,6 +393,11 @@ extern "C" {
         min: *mut *mut LilvNode,
         max: *mut *mut LilvNode,
     );
+    pub fn lilv_port_get_value(
+        plugin: *const LilvPlugin,
+        port: *const LilvPort,
+        predicate: *const LilvNode,
+    ) -> *mut LilvNodes;
 
     pub fn lilv_instance_free(instance: *mut LilvInstance);
 }
