@@ -178,6 +178,10 @@ impl Lv2PluginInstance {
     /// Apply host parameter events to the control-port scratch values that are
     /// connected to the live LV2 instance for each process block.
     ///
+    /// Only input control ports are writable. Output control ports are exposed
+    /// as read-only parameters so their values can be polled after `run()`, but
+    /// attempts to overwrite them are rejected.
+    ///
     /// Note and MIDI events are delivered through atom ports during
     /// [`PluginInstance::process`], not here.
     fn apply_param_events(&mut self, events: &[ProcessEvent]) -> HostResult<()> {
@@ -191,6 +195,11 @@ impl Lv2PluginInstance {
                             "LV2 parameter ID {param_id} is not a control port"
                         ))
                     })?;
+                    if !port.is_input {
+                        return Err(HostError::Unsupported(format!(
+                            "LV2 parameter ID {param_id} is a read-only output control port"
+                        )));
+                    }
                     let slot = self.control_slot(*param_id).ok_or_else(|| {
                         HostError::Unsupported(format!(
                             "LV2 parameter ID {param_id} is not a control port"
@@ -411,9 +420,9 @@ impl PluginInstance for Lv2PluginInstance {
                     is_stepped: false,
                     is_periodic: false,
                     is_hidden: false,
-                    is_readonly: false,
+                    is_readonly: !port.is_input,
                     is_bypass: false,
-                    is_automatable: true,
+                    is_automatable: port.is_input,
                     is_automatable_per_note_id: false,
                     is_automatable_per_key: false,
                     is_automatable_per_channel: false,
@@ -661,6 +670,13 @@ mod tests {
     }
 
     fn instance_with_latency(latency_port_index: Option<u32>) -> Lv2PluginInstance {
+        build_instance(latency_port_index, Vec::new())
+    }
+
+    fn build_instance(
+        latency_port_index: Option<u32>,
+        extra_ports: Vec<DiscoveredPort>,
+    ) -> Lv2PluginInstance {
         let mut ports = vec![
             DiscoveredPort {
                 index: 0,
@@ -725,6 +741,7 @@ mod tests {
                 max: None,
             });
         }
+        ports.extend(extra_ports);
         let plugin = DiscoveredPlugin {
             uri: "http://example.org/plugin".into(),
             name: "Plugin".into(),
@@ -842,6 +859,45 @@ mod tests {
         assert_eq!(params[0].default_value, 0.25);
         assert!(params[0].flags.is_automatable);
         assert_eq!(inst.get_param_value(2), Some(0.25));
+    }
+
+    fn output_control_port(index: u32, name: &str) -> DiscoveredPort {
+        DiscoveredPort {
+            index,
+            symbol: name.to_ascii_lowercase(),
+            name: name.into(),
+            is_input: false,
+            is_audio: false,
+            is_control: true,
+            is_cv: false,
+            is_atom: false,
+            supports_midi: false,
+            group: None,
+            default: None,
+            min: None,
+            max: None,
+        }
+    }
+
+    #[test]
+    fn output_control_ports_are_readonly_params_and_reject_writes() {
+        let mut inst = build_instance(None, vec![output_control_port(3, "Meter")]);
+
+        let meter = inst
+            .params()
+            .into_iter()
+            .find(|p| p.id == 3)
+            .expect("output control should be exposed as a parameter");
+        assert!(meter.flags.is_readonly);
+        assert!(!meter.flags.is_automatable);
+        assert_eq!(inst.get_param_value(3), Some(0.0));
+
+        let mut out_events = Vec::new();
+        assert!(matches!(
+            inst.flush_params(&[param_event(3, 0.5)], &mut out_events),
+            Err(HostError::Unsupported(_))
+        ));
+        assert_eq!(inst.get_param_value(3), Some(0.0));
     }
 
     #[test]
