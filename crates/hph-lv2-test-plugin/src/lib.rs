@@ -3,10 +3,12 @@
 //! It checks the URID feature ABI, then exposes stereo audio input/output,
 //! a gain control port, a latency control port, an output meter control port,
 //! a non-MIDI `atom:Chunk` input port, a non-MIDI `atom:Sequence` patch input
-//! port, diagnostic `chunkConnected`/`patchConnected` control ports, and MIDI
-//! input and output atom ports. The right audio channels use separate port
-//! indices (`6`/`7`) so the host's port-group mapping is exercised across
-//! non-contiguous indices. `run()` multiplies input samples by the connected
+//! port, diagnostic `chunkConnected`/`patchConnected` control ports, a
+//! `portsConnected` diagnostic that records how many ports were connected when
+//! `activate()` ran, and MIDI input and output atom ports. The right audio
+//! channels use separate port indices (`6`/`7`) so the host's port-group
+//! mapping is exercised across non-contiguous indices. `run()` multiplies input
+//! samples by the connected
 //! control value per channel, publishes the effective gain on the output meter,
 //! records whether the non-MIDI atom ports were connected, copies the input atom
 //! sequence to the output sequence, and reports a fixed latency so host
@@ -63,6 +65,7 @@ struct PluginState {
     chunk_connected: *mut f32,
     patch: *mut u8,
     patch_connected: *mut f32,
+    ports_connected: *mut f32,
     midi_in: *mut u8,
     midi_out: *mut u8,
     max_block_frames: u32,
@@ -576,6 +579,7 @@ unsafe extern "C" fn instantiate(
         chunk_connected: std::ptr::null_mut(),
         patch: std::ptr::null_mut(),
         patch_connected: std::ptr::null_mut(),
+        ports_connected: std::ptr::null_mut(),
         midi_in: std::ptr::null_mut(),
         midi_out: std::ptr::null_mut(),
         max_block_frames,
@@ -607,6 +611,7 @@ unsafe extern "C" fn connect_port(handle: Lv2Handle, port: u32, data: *mut c_voi
         10 => state.chunk_connected = data as *mut f32,
         11 => state.patch = data as *mut u8,
         12 => state.patch_connected = data as *mut f32,
+        13 => state.ports_connected = data as *mut f32,
         _ => {}
     }
 }
@@ -614,8 +619,32 @@ unsafe extern "C" fn connect_port(handle: Lv2Handle, port: u32, data: *mut c_voi
 /// # Safety
 /// `handle` must be a live handle returned by `instantiate`.
 unsafe extern "C" fn activate(handle: Lv2Handle) {
-    if !handle.is_null() {
-        (*(handle as *mut PluginState)).activated = true;
+    if handle.is_null() {
+        return;
+    }
+    let state = &mut *(handle as *mut PluginState);
+    state.activated = true;
+    if !state.ports_connected.is_null() {
+        let connected = [
+            !state.input.is_null(),
+            !state.input_right.is_null(),
+            !state.output.is_null(),
+            !state.output_right.is_null(),
+            !state.gain.is_null(),
+            !state.latency.is_null(),
+            !state.meter.is_null(),
+            !state.chunk.is_null(),
+            !state.chunk_connected.is_null(),
+            !state.patch.is_null(),
+            !state.patch_connected.is_null(),
+            !state.ports_connected.is_null(),
+            !state.midi_in.is_null(),
+            !state.midi_out.is_null(),
+        ]
+        .into_iter()
+        .filter(|connected| *connected)
+        .count();
+        *state.ports_connected = connected as f32;
     }
 }
 

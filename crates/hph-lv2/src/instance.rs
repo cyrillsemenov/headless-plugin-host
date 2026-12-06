@@ -252,6 +252,38 @@ impl Lv2PluginInstance {
         Ok(())
     }
 
+    /// Connect control, latency, CV, and atom ports to host-owned storage.
+    ///
+    /// These buffers keep their addresses until deactivation, so this runs once
+    /// at activation.
+    fn connect_static_ports(&mut self) -> HostResult<()> {
+        let live = self
+            .live
+            .as_ref()
+            .ok_or_else(|| HostError::InitError("LV2 instance was not created".into()))?;
+        for (slot, &index) in self.control_ports.iter().enumerate() {
+            let ptr = (&mut self.control_values[slot] as *mut f32) as *mut c_void;
+            unsafe { live.connect_port(index, ptr)? };
+        }
+        if let Some(index) = self.latency_port {
+            let ptr = (&mut self.latency_value as *mut f32) as *mut c_void;
+            unsafe { live.connect_port(index, ptr)? };
+        }
+        for (slot, &index) in self.cv_ports.iter().enumerate() {
+            let ptr = self.cv_buffers[slot].as_mut_ptr() as *mut c_void;
+            unsafe { live.connect_port(index, ptr)? };
+        }
+        for (slot, binding) in self.atom_inputs.iter().enumerate() {
+            let ptr = self.atom_input_buffers[slot].as_mut_ptr();
+            unsafe { live.connect_port(binding.index, ptr)? };
+        }
+        for (slot, binding) in self.atom_outputs.iter().enumerate() {
+            let ptr = self.atom_output_buffers[slot].as_mut_ptr();
+            unsafe { live.connect_port(binding.index, ptr)? };
+        }
+        Ok(())
+    }
+
     fn atom_port_index(binding: &AtomPortBinding) -> HostResult<u16> {
         u16::try_from(binding.index).map_err(|_| {
             HostError::ProcessError(format!(
@@ -529,8 +561,12 @@ impl PluginInstance for Lv2PluginInstance {
     }
 
     fn activate(&mut self, sample_rate: f64, _min_frames: u32, max_frames: u32) -> HostResult<()> {
+        let requested_max = (max_frames as usize).max(256).min(i32::MAX as usize);
         if self.activated {
-            return Ok(());
+            return Err(HostError::InitError(format!(
+                "LV2 plugin is already active ({} Hz, max {} frames); deactivate before re-activating",
+                self.sample_rate, self.max_frames
+            )));
         }
 
         let unsupported = self.plugin.unsupported_required_features();
@@ -544,11 +580,13 @@ impl PluginInstance for Lv2PluginInstance {
         // The plugin's boundedBlockLength guarantee is tied to the block size
         // advertised at instantiation, so grow the live instance when a larger
         // block is requested later.
-        let requested_max = (max_frames as usize).max(256).min(i32::MAX as usize);
         if self.live.is_none()
             || self.sample_rate != sample_rate
             || requested_max > self.instantiated_max_frames
         {
+            // Drop first: InstantiatedPlugin::drop() deactivates if active, but
+            // we only replace inactive instances here. Explicitly clear so the
+            // old world/library is released before loading a new one.
             self.live = None;
             self.live = Some(crate::discovery::system_discovery().instantiate(
                 &self.bundle_dir,
@@ -590,6 +628,25 @@ impl PluginInstance for Lv2PluginInstance {
             .map(|_| AtomBuffer::new(ATOM_BUFFER_BYTES))
             .collect();
         self.silence = vec![0.0f32; self.max_frames];
+
+        // Connect all ports before activate(). Audio ports start with the
+        // silence buffer; process() reconnects them to the caller's buffers
+        // before each run. Control/CV/atom/latency ports point at host-owned
+        // storage that remains valid until deactivation.
+        {
+            let live = self
+                .live
+                .as_ref()
+                .ok_or_else(|| HostError::InitError("LV2 instance was not created".into()))?;
+            let silence = self.silence.as_mut_ptr();
+            for &index in &self.audio_inputs {
+                unsafe { live.connect_port(index, silence as *mut c_void)? };
+            }
+            for &index in &self.audio_outputs {
+                unsafe { live.connect_port(index, silence as *mut c_void)? };
+            }
+        }
+        self.connect_static_ports()?;
 
         // Activate last: every fallible step above has succeeded, so the host
         // flag and the plugin's activation state cannot diverge on error.
@@ -649,47 +706,35 @@ impl PluginInstance for Lv2PluginInstance {
         self.prepare_atom_inputs(frames as u32, in_events)?;
         self.prepare_atom_outputs(frames as u32)?;
 
+        {
+            let live = self
+                .live
+                .as_ref()
+                .ok_or_else(|| HostError::ProcessError("LV2 instance was not created".into()))?;
+            for (slot, &index) in self.audio_inputs.iter().enumerate() {
+                let ptr = buffers.inputs.get(slot).map_or_else(
+                    || self.silence.as_mut_ptr(),
+                    |slice| slice.as_ptr() as *mut f32,
+                ) as *mut c_void;
+                unsafe { live.connect_port(index, ptr)? };
+            }
+            for (slot, &index) in self.audio_outputs.iter().enumerate() {
+                let ptr = buffers
+                    .outputs
+                    .get_mut(slot)
+                    .map_or_else(|| self.silence.as_mut_ptr(), |slice| slice.as_mut_ptr())
+                    as *mut c_void;
+                unsafe { live.connect_port(index, ptr)? };
+            }
+        }
+        // Static ports stay connected to host-owned storage from activation;
+        // only audio ports need reconnecting because the caller supplies new
+        // buffers for each block.
+
         let live = self
             .live
             .as_ref()
             .ok_or_else(|| HostError::ProcessError("LV2 instance was not created".into()))?;
-
-        for (slot, &index) in self.audio_inputs.iter().enumerate() {
-            let ptr = buffers.inputs.get(slot).map_or_else(
-                || self.silence.as_mut_ptr(),
-                |slice| slice.as_ptr() as *mut f32,
-            ) as *mut c_void;
-            unsafe { live.connect_port(index, ptr)? };
-        }
-        for (slot, &index) in self.audio_outputs.iter().enumerate() {
-            let ptr = buffers
-                .outputs
-                .get_mut(slot)
-                .map_or_else(|| self.silence.as_mut_ptr(), |slice| slice.as_mut_ptr())
-                as *mut c_void;
-            unsafe { live.connect_port(index, ptr)? };
-        }
-        for (slot, &index) in self.control_ports.iter().enumerate() {
-            let ptr = (&mut self.control_values[slot] as *mut f32) as *mut c_void;
-            unsafe { live.connect_port(index, ptr)? };
-        }
-        if let Some(index) = self.latency_port {
-            let ptr = (&mut self.latency_value as *mut f32) as *mut c_void;
-            unsafe { live.connect_port(index, ptr)? };
-        }
-        for (slot, &index) in self.cv_ports.iter().enumerate() {
-            let ptr = self.cv_buffers[slot].as_mut_ptr() as *mut c_void;
-            unsafe { live.connect_port(index, ptr)? };
-        }
-        for (slot, binding) in self.atom_inputs.iter().enumerate() {
-            let ptr = self.atom_input_buffers[slot].as_mut_ptr();
-            unsafe { live.connect_port(binding.index, ptr)? };
-        }
-        for (slot, binding) in self.atom_outputs.iter().enumerate() {
-            let ptr = self.atom_output_buffers[slot].as_mut_ptr();
-            unsafe { live.connect_port(binding.index, ptr)? };
-        }
-
         live.run(frames as u32)?;
         self.read_atom_outputs(out_events)?;
         if self.latency_port.is_some() {
