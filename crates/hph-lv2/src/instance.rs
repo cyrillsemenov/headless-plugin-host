@@ -61,16 +61,23 @@ impl AtomBuffer {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct AtomPortBinding {
     index: u32,
+    is_sequence: bool,
+    accepts_midi: bool,
 }
 
-/// Atom ports hph can process: `atom:Sequence` ports that declare
-/// `midi:MidiEvent` support. Other atom buffer types are deliberately left
-/// unbound and are reported as unsupported capabilities.
+/// Atom ports hph can host. Every atom port gets a valid, connected buffer so
+/// plugins never see a dangling port pointer; only `atom:Sequence` ports are
+/// initialized as sequences, and only ports that declare `midi:MidiEvent` are
+/// written with or decoded for MIDI.
 fn atom_port_bindings(ports: &[DiscoveredPort]) -> (Vec<AtomPortBinding>, Vec<AtomPortBinding>) {
     let mut inputs = Vec::new();
     let mut outputs = Vec::new();
-    for port in ports.iter().filter(|port| port.is_midi_sequence()) {
-        let binding = AtomPortBinding { index: port.index };
+    for port in ports.iter().filter(|port| port.is_atom) {
+        let binding = AtomPortBinding {
+            index: port.index,
+            is_sequence: port.is_sequence(),
+            accepts_midi: port.is_midi_sequence(),
+        };
         if port.is_input {
             inputs.push(binding);
         } else {
@@ -254,26 +261,38 @@ impl Lv2PluginInstance {
         })
     }
 
-    /// Encode this block's MIDI events into every atom input sequence.
+    /// Encode this block's MIDI events into each `midi:MidiEvent` atom input
+    /// sequence. Non-MIDI atom inputs still receive a valid buffer: an empty
+    /// sequence when declared as `atom:Sequence`, otherwise zeroed bytes.
     fn prepare_atom_inputs(&mut self, frames: u32, in_events: &[ProcessEvent]) -> HostResult<()> {
         for (slot, binding) in self.atom_inputs.iter().enumerate() {
+            if !binding.is_sequence {
+                self.atom_input_buffers[slot].as_bytes_mut().fill(0);
+                continue;
+            }
             let port = Self::atom_port_index(binding)?;
+            let events = if binding.accepts_midi { in_events } else { &[] };
             events::write_sequence(
                 self.atom_input_buffers[slot].as_bytes_mut(),
                 self.atom_sequence_urid,
                 self.midi_event_urid,
                 port,
                 frames,
-                in_events,
+                events,
             )?;
         }
         Ok(())
     }
 
-    /// Clear output sequences before `run()` so plugins can append to a valid
+    /// Clear atom outputs before `run()` so plugins can append to a valid
     /// empty sequence when they do not overwrite the buffer wholesale.
+    /// Non-sequence outputs are zeroed; their contents are not decoded.
     fn prepare_atom_outputs(&mut self, frames: u32) -> HostResult<()> {
         for (slot, binding) in self.atom_outputs.iter().enumerate() {
+            if !binding.is_sequence {
+                self.atom_output_buffers[slot].as_bytes_mut().fill(0);
+                continue;
+            }
             let port = Self::atom_port_index(binding)?;
             events::write_sequence(
                 self.atom_output_buffers[slot].as_bytes_mut(),
@@ -287,9 +306,12 @@ impl Lv2PluginInstance {
         Ok(())
     }
 
-    /// Decode MIDI events produced on the bound MIDI-sequence atom outputs.
+    /// Decode MIDI events produced on MIDI-capable atom outputs.
     fn read_atom_outputs(&mut self, out_events: &mut Vec<ProcessEvent>) -> HostResult<()> {
         for (slot, binding) in self.atom_outputs.iter().enumerate() {
+            if !binding.accepts_midi {
+                continue;
+            }
             let port = Self::atom_port_index(binding)?;
             let data = self.atom_output_buffers[slot].as_bytes();
             // Plugins may write a non-sequence atom (or nothing) on a port that
@@ -364,12 +386,17 @@ impl PluginContractChecks for Lv2PluginInstance {
             } else {
                 port.atom_buffer_types.join(", ")
             };
+            let behavior = if port.is_sequence() {
+                "hph connects an empty atom:Sequence but does not exchange its events"
+            } else {
+                "hph connects a zeroed buffer but does not exchange its events"
+            };
             out.push(ExtensionProbeResult {
                 name: format!("atom-port:{}", port.index),
                 supported: false,
                 valid_vtable: false,
                 notes: format!(
-                    "Atom port '{}' (bufferType: {buffer_types}) is not a midi:MidiEvent atom:Sequence; hph leaves it unconnected",
+                    "Atom port '{}' (bufferType: {buffer_types}) is not a midi:MidiEvent atom:Sequence; {behavior}",
                     port.name
                 ),
             });
@@ -879,6 +906,7 @@ mod tests {
         inst.plugin.ports.push(atom_port(4, true, true));
         inst.plugin.ports.push(atom_port(5, false, true));
         inst.plugin.ports.push(atom_port(6, false, false));
+        inst.plugin.ports.push(atom_port(8, true, false));
         let (atom_inputs, atom_outputs) = atom_port_bindings(&inst.plugin.ports);
         inst.atom_inputs = atom_inputs;
         inst.atom_outputs = atom_outputs;
@@ -1092,14 +1120,15 @@ mod tests {
     }
 
     #[test]
-    fn atom_port_bindings_include_only_midi_sequences() {
+    fn atom_port_bindings_include_every_atom_port_with_type_flags() {
         let mut ports = vec![
             atom_port(5, false, true),
             atom_port(3, true, false),
             atom_port(7, true, true),
             atom_port(1, false, false),
         ];
-        // A sequence that does not declare MIDI support must not be bound.
+        // A sequence that does not declare MIDI support is still bound and
+        // initialized as a sequence, but MIDI events are not exchanged.
         let mut non_midi_sequence = atom_port(9, true, false);
         non_midi_sequence.atom_buffer_types = vec![uri::LV2_ATOM_SEQUENCE.into()];
         ports.push(non_midi_sequence);
@@ -1108,12 +1137,52 @@ mod tests {
         ports.push(audio);
 
         let (inputs, outputs) = atom_port_bindings(&ports);
-        assert_eq!(inputs, vec![AtomPortBinding { index: 7 }]);
-        assert_eq!(outputs, vec![AtomPortBinding { index: 5 }]);
+        assert_eq!(
+            inputs,
+            vec![
+                AtomPortBinding {
+                    index: 3,
+                    is_sequence: false,
+                    accepts_midi: false,
+                },
+                AtomPortBinding {
+                    index: 7,
+                    is_sequence: true,
+                    accepts_midi: true,
+                },
+                AtomPortBinding {
+                    index: 9,
+                    is_sequence: true,
+                    accepts_midi: false,
+                },
+            ]
+        );
+        assert_eq!(
+            outputs,
+            vec![
+                AtomPortBinding {
+                    index: 1,
+                    is_sequence: false,
+                    accepts_midi: false,
+                },
+                AtomPortBinding {
+                    index: 5,
+                    is_sequence: true,
+                    accepts_midi: true,
+                },
+            ]
+        );
+    }
+
+    fn slot_of(bindings: &[AtomPortBinding], index: u32) -> usize {
+        bindings
+            .iter()
+            .position(|binding| binding.index == index)
+            .expect("atom port binding should exist")
     }
 
     #[test]
-    fn prepare_atom_inputs_encodes_only_events_for_the_midi_port() {
+    fn prepare_atom_inputs_encodes_events_only_for_midi_ports() {
         let mut inst = atom_instance();
         let events = [
             note_on(3, 4, 60),
@@ -1123,9 +1192,10 @@ mod tests {
 
         inst.prepare_atom_inputs(64, &events).unwrap();
 
+        let midi_slot = slot_of(&inst.atom_inputs, 4);
         let mut decoded = Vec::new();
         events::read_sequence(
-            inst.atom_input_buffers[0].as_bytes(),
+            inst.atom_input_buffers[midi_slot].as_bytes(),
             inst.atom_sequence_urid,
             inst.midi_event_urid,
             4,
@@ -1154,32 +1224,81 @@ mod tests {
     }
 
     #[test]
-    fn prepare_atom_outputs_writes_empty_sequences() {
+    fn prepare_atom_inputs_zeroes_non_sequence_ports() {
+        let mut inst = atom_instance();
+        let chunk_slot = slot_of(&inst.atom_inputs, 8);
+        inst.atom_input_buffers[chunk_slot]
+            .as_bytes_mut()
+            .fill(0xAA);
+
+        inst.prepare_atom_inputs(64, &[note_on(0, 8, 60)]).unwrap();
+
+        assert!(inst.atom_input_buffers[chunk_slot]
+            .as_bytes()
+            .iter()
+            .all(|&byte| byte == 0));
+    }
+
+    #[test]
+    fn prepare_atom_inputs_writes_empty_sequence_for_non_midi_sequence_ports() {
+        let mut port = atom_port(10, true, false);
+        port.atom_buffer_types = vec![uri::LV2_ATOM_SEQUENCE.into()];
+        let mut inst = build_instance(None, vec![port]);
+        inst.atom_sequence_urid = 7;
+        inst.midi_event_urid = 11;
+        inst.atom_input_buffers = inst
+            .atom_inputs
+            .iter()
+            .map(|_| AtomBuffer::new(256))
+            .collect();
+
+        inst.prepare_atom_inputs(64, &[note_on(0, 10, 60)]).unwrap();
+
+        let slot = slot_of(&inst.atom_inputs, 10);
+        let mut decoded = Vec::new();
+        events::read_sequence(
+            inst.atom_input_buffers[slot].as_bytes(),
+            inst.atom_sequence_urid,
+            inst.midi_event_urid,
+            10,
+            &mut decoded,
+        )
+        .unwrap();
+        assert!(decoded.is_empty());
+    }
+
+    #[test]
+    fn prepare_atom_outputs_writes_empty_sequences_and_zeroes_other_ports() {
         let mut inst = atom_instance();
 
         inst.prepare_atom_outputs(64).unwrap();
 
-        for (slot, binding) in inst.atom_outputs.iter().enumerate() {
-            let mut decoded = Vec::new();
-            events::read_sequence(
-                inst.atom_output_buffers[slot].as_bytes(),
-                inst.atom_sequence_urid,
-                inst.midi_event_urid,
-                u16::try_from(binding.index).unwrap(),
-                &mut decoded,
-            )
-            .unwrap();
-            assert!(decoded.is_empty());
-        }
+        let midi_slot = slot_of(&inst.atom_outputs, 5);
+        let mut decoded = Vec::new();
+        events::read_sequence(
+            inst.atom_output_buffers[midi_slot].as_bytes(),
+            inst.atom_sequence_urid,
+            inst.midi_event_urid,
+            5,
+            &mut decoded,
+        )
+        .unwrap();
+        assert!(decoded.is_empty());
+
+        let chunk_slot = slot_of(&inst.atom_outputs, 6);
+        assert!(inst.atom_output_buffers[chunk_slot]
+            .as_bytes()
+            .iter()
+            .all(|&byte| byte == 0));
     }
 
     #[test]
     fn read_atom_outputs_decodes_bound_midi_sequences() {
         let mut inst = atom_instance();
-        assert_eq!(inst.atom_outputs.len(), 1);
+        let midi_slot = slot_of(&inst.atom_outputs, 5);
 
         events::write_sequence(
-            inst.atom_output_buffers[0].as_bytes_mut(),
+            inst.atom_output_buffers[midi_slot].as_bytes_mut(),
             inst.atom_sequence_urid,
             inst.midi_event_urid,
             5,
@@ -1201,6 +1320,36 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn read_atom_outputs_skips_non_midi_sequence_outputs() {
+        let mut port = atom_port(6, false, false);
+        port.atom_buffer_types = vec![uri::LV2_ATOM_SEQUENCE.into()];
+        let mut inst = build_instance(None, vec![port]);
+        inst.atom_sequence_urid = 7;
+        inst.midi_event_urid = 11;
+        inst.atom_output_buffers = inst
+            .atom_outputs
+            .iter()
+            .map(|_| AtomBuffer::new(256))
+            .collect();
+        let slot = slot_of(&inst.atom_outputs, 6);
+
+        events::write_sequence(
+            inst.atom_output_buffers[slot].as_bytes_mut(),
+            inst.atom_sequence_urid,
+            inst.midi_event_urid,
+            6,
+            64,
+            &[note_on(0, 6, 60)],
+        )
+        .unwrap();
+
+        let mut decoded = Vec::new();
+        inst.read_atom_outputs(&mut decoded).unwrap();
+
+        assert!(decoded.is_empty());
     }
 
     #[test]
@@ -1239,7 +1388,25 @@ mod tests {
             .expect("non-MIDI atom port should have a capability probe");
         assert!(!atom_probe.supported);
         assert!(!atom_probe.valid_vtable);
-        assert!(atom_probe.notes.contains("leaves it unconnected"));
+        assert!(atom_probe.notes.contains("connects a zeroed buffer"));
+    }
+
+    #[test]
+    fn non_midi_sequence_ports_are_reported_as_connected_but_unsupported() {
+        let mut port = atom_port(4, true, false);
+        port.atom_buffer_types = vec![uri::LV2_ATOM_SEQUENCE.into()];
+        let mut inst = instance();
+        inst.plugin.ports.push(port);
+
+        let probes = inst.probe_extensions();
+        assert!(!probes.iter().any(|probe| probe.name == uri::LV2_MIDI_EVENT));
+        let atom_probe = probes
+            .iter()
+            .find(|probe| probe.name == "atom-port:4")
+            .expect("non-MIDI sequence should have a capability probe");
+        assert!(!atom_probe.supported);
+        assert!(!atom_probe.valid_vtable);
+        assert!(atom_probe.notes.contains("connects an empty atom:Sequence"));
     }
 
     #[test]

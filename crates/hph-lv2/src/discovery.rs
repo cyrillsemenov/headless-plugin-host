@@ -64,14 +64,18 @@ impl DiscoveredPort {
             .any(|value| value == uri::LV2_MIDI_EVENT)
     }
 
-    /// True when the port is an `atom:Sequence` carrying MIDI events.
-    pub(crate) fn is_midi_sequence(&self) -> bool {
+    /// True when the port is an `atom:Sequence` buffer.
+    pub(crate) fn is_sequence(&self) -> bool {
         self.is_atom
             && self
                 .atom_buffer_types
                 .iter()
                 .any(|value| value == uri::LV2_ATOM_SEQUENCE)
-            && self.supports_midi()
+    }
+
+    /// True when the port is an `atom:Sequence` carrying MIDI events.
+    pub(crate) fn is_midi_sequence(&self) -> bool {
+        self.is_sequence() && self.supports_midi()
     }
 }
 
@@ -623,6 +627,7 @@ mod tests {
         midi.atom_buffer_types = vec![uri::LV2_ATOM_SEQUENCE.into()];
         midi.atom_supports = vec![uri::LV2_MIDI_EVENT.into()];
         assert!(midi.supports_midi());
+        assert!(midi.is_sequence());
         assert!(midi.is_midi_sequence());
 
         // Declaring MIDI support on a non-sequence buffer type is not a MIDI
@@ -630,17 +635,20 @@ mod tests {
         let mut non_sequence = midi.clone();
         non_sequence.atom_buffer_types = vec![uri::LV2_ATOM_NS.to_string() + "Chunk"];
         assert!(non_sequence.supports_midi());
+        assert!(!non_sequence.is_sequence());
         assert!(!non_sequence.is_midi_sequence());
 
         // A sequence that does not declare MIDI support carries other events.
         let mut non_midi = midi.clone();
         non_midi.atom_supports = vec![uri::LV2_ATOM_NS.to_string() + "Object"];
         assert!(!non_midi.supports_midi());
+        assert!(non_midi.is_sequence());
         assert!(!non_midi.is_midi_sequence());
 
-        // Non-atom ports are never MIDI sequences even if the metadata is set.
+        // Non-atom ports are never sequences even if the metadata is set.
         let mut not_atom = midi.clone();
         not_atom.is_atom = false;
+        assert!(!not_atom.is_sequence());
         assert!(!not_atom.is_midi_sequence());
     }
 

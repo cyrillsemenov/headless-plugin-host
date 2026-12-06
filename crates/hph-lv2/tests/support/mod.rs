@@ -166,6 +166,7 @@ pub fn temp_bundle(
              @prefix state: <http://lv2plug.in/ns/ext/state#> .\n\
              @prefix atom: <http://lv2plug.in/ns/ext/atom#> .\n\
              @prefix midi: <http://lv2plug.in/ns/ext/midi#> .\n\
+             @prefix patch: <http://lv2plug.in/ns/ext/patch#> .\n\
              @prefix opts: <http://lv2plug.in/ns/ext/options#> .\n\
              @prefix bufs: <http://lv2plug.in/ns/ext/buf-size#> .\n\
              @prefix pg: <http://lv2plug.in/ns/ext/port-groups#> .\n\
@@ -272,6 +273,22 @@ pub fn temp_bundle(
              \x20       lv2:index 10 ;\n\
              \x20       lv2:symbol \"chunkConnected\" ;\n\
              \x20       lv2:name \"Chunk Connected\" ;\n\
+             \x20       lv2:minimum 0.0 ;\n\
+             \x20       lv2:maximum 1.0\n\
+             \x20   ] ;\n\
+             \x20   lv2:port [\n\
+             \x20       a lv2:InputPort , atom:AtomPort ;\n\
+             \x20       lv2:index 11 ;\n\
+             \x20       lv2:symbol \"patchIn\" ;\n\
+             \x20       lv2:name \"Patch In\" ;\n\
+             \x20       atom:bufferType atom:Sequence ;\n\
+             \x20       atom:supports patch:Message\n\
+             \x20   ] ;\n\
+             \x20   lv2:port [\n\
+             \x20       a lv2:OutputPort , lv2:ControlPort ;\n\
+             \x20       lv2:index 12 ;\n\
+             \x20       lv2:symbol \"patchConnected\" ;\n\
+             \x20       lv2:name \"Patch Connected\" ;\n\
              \x20       lv2:minimum 0.0 ;\n\
              \x20       lv2:maximum 1.0\n\
              \x20   ] ;\n\
