@@ -361,6 +361,11 @@ extern "C" {
     ) -> *mut LilvNodes;
     pub fn lilv_plugin_get_required_features(plugin: *const LilvPlugin) -> *mut LilvNodes;
     pub fn lilv_plugin_get_optional_features(plugin: *const LilvPlugin) -> *mut LilvNodes;
+    /// Extension data URIs the plugin declares through `lv2:extensionData`.
+    ///
+    /// This reads the plugin metadata without instantiating it, which lets the
+    /// host record capabilities such as the state interface at discovery time.
+    pub fn lilv_plugin_get_extension_data(plugin: *const LilvPlugin) -> *mut LilvNodes;
     pub fn lilv_plugin_get_num_ports(plugin: *const LilvPlugin) -> u32;
     pub fn lilv_plugin_get_port_by_index(plugin: *const LilvPlugin, index: u32) -> *const LilvPort;
     pub fn lilv_plugin_has_latency(plugin: *const LilvPlugin) -> bool;

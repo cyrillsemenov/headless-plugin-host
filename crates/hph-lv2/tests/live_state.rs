@@ -95,12 +95,14 @@ fn set_gain_file_data(blob: &mut [u8], gain: f32) -> Result<(), Box<dyn std::err
 }
 
 #[test]
-fn lv2_state_requires_activation() -> Result<(), Box<dyn std::error::Error>> {
+fn lv2_state_capability_is_available_before_activation() -> Result<(), Box<dyn std::error::Error>> {
     let bundle_dir = temp_bundle(None)?;
     let bundle = Lv2Bundle::load(&bundle_dir.dir)?;
     let mut instance = bundle.create_instance(Some(PLUGIN_URI))?;
 
-    assert!(!instance.supports_state());
+    // The state interface is a static plugin capability, so it is known from
+    // discovery even though save/load still need a live instance.
+    assert!(instance.supports_state());
     assert!(matches!(
         instance.save_state(),
         Err(HostError::StateError(_))

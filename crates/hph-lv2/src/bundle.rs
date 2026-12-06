@@ -203,6 +203,7 @@ mod tests {
             main_input_group: None,
             main_output_group: None,
             latency_port_index: None,
+            supports_state: false,
             ports: vec![DiscoveredPort {
                 index: 0,
                 symbol: "gain".into(),

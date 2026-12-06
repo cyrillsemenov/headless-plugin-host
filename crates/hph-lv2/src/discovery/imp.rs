@@ -348,6 +348,7 @@ unsafe fn describe_plugin(
 
     let required = OwnedNodes::from_raw(lilv_plugin_get_required_features(plugin));
     let optional = OwnedNodes::from_raw(lilv_plugin_get_optional_features(plugin));
+    let extension_data = OwnedNodes::from_raw(lilv_plugin_get_extension_data(plugin));
 
     let num_ports = lilv_plugin_get_num_ports(plugin);
     let mut ports = Vec::with_capacity(num_ports as usize);
@@ -382,6 +383,9 @@ unsafe fn describe_plugin(
         main_input_group,
         main_output_group,
         latency_port_index,
+        supports_state: collection_strings(&extension_data)
+            .iter()
+            .any(|uri| uri == uri::LV2_STATE_INTERFACE),
         ports,
     })
 }

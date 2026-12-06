@@ -120,6 +120,8 @@ pub struct Lv2PluginInstance {
     bundle_dir: PathBuf,
     live: Option<InstantiatedPlugin>,
     activated: bool,
+    /// Advertised state-interface capability, available before instantiation.
+    supports_state: bool,
     sample_rate: f64,
     max_frames: usize,
     instantiated_max_frames: usize,
@@ -166,6 +168,7 @@ impl Lv2PluginInstance {
         let (atom_inputs, atom_outputs) = atom_port_bindings(&plugin.ports);
 
         let control_values: Vec<f32> = control_ports.iter().map(|(_, value)| *value).collect();
+        let supports_state = plugin.supports_state;
 
         Self {
             descriptor,
@@ -173,6 +176,7 @@ impl Lv2PluginInstance {
             bundle_dir,
             live: None,
             activated: false,
+            supports_state,
             sample_rate: 0.0,
             max_frames: 0,
             instantiated_max_frames: 0,
@@ -744,10 +748,18 @@ impl PluginInstance for Lv2PluginInstance {
     }
 
     fn supports_state(&self) -> bool {
-        self.live
-            .as_ref()
-            .and_then(|live| live.state_interface().ok().flatten())
-            .is_some_and(|interface| interface.save.is_some() && interface.restore.is_some())
+        // Before the first activation there is no live instance to query, so
+        // fall back to the capability recorded during discovery. Once a live
+        // instance exists, verify that the interface actually exposes both
+        // save and restore callbacks.
+        match &self.live {
+            Some(live) => live
+                .state_interface()
+                .ok()
+                .flatten()
+                .is_some_and(|interface| interface.save.is_some() && interface.restore.is_some()),
+            None => self.supports_state,
+        }
     }
 
     fn save_state(&self) -> HostResult<Vec<u8>> {
@@ -875,6 +887,7 @@ mod tests {
             main_input_group: None,
             main_output_group: None,
             latency_port_index,
+            supports_state: false,
             ports,
         };
         Lv2PluginInstance::new(

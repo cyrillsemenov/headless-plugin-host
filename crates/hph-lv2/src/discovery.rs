@@ -91,6 +91,11 @@ pub(crate) struct DiscoveredPlugin {
     pub main_input_group: Option<String>,
     pub main_output_group: Option<String>,
     pub latency_port_index: Option<u32>,
+    /// Whether the plugin advertises the LV2 state interface.
+    ///
+    /// Recorded at discovery time so callers can query state support before the
+    /// first `activate()`, when no live instance exists yet.
+    pub supports_state: bool,
     pub ports: Vec<DiscoveredPort>,
 }
 
@@ -487,6 +492,7 @@ mod tests {
             main_input_group: None,
             main_output_group: None,
             latency_port_index: None,
+            supports_state: false,
             ports: Vec::new(),
         }
     }
