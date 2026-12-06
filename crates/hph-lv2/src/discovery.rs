@@ -251,6 +251,11 @@ pub(crate) struct InstantiatedPlugin {
     pub(crate) instance: *mut LilvInstance,
     _world: LilvWorldHandle,
     features: crate::features::HostFeatures,
+    /// Whether `activate()` has been called without a matching `deactivate()`.
+    ///
+    /// LV2 only allows `deactivate()` after a successful `activate()`, so this
+    /// tracks the callback state independently of the host's own bookkeeping.
+    active: std::cell::Cell<bool>,
 }
 
 impl std::fmt::Debug for InstantiatedPlugin {
@@ -296,6 +301,7 @@ impl InstantiatedPlugin {
             instance,
             _world: world,
             features,
+            active: std::cell::Cell::new(false),
         }
     }
 
@@ -340,15 +346,29 @@ impl InstantiatedPlugin {
         if let Some(activate) = descriptor.activate {
             unsafe { activate(handle) };
         }
+        self.active.set(true);
         Ok(())
     }
 
+    /// Stop processing.
+    ///
+    /// Idempotent and safe to call from `Drop`: the plugin callback is only
+    /// invoked when `activate()` previously succeeded.
     pub(crate) fn deactivate(&self) -> HostResult<()> {
-        let (descriptor, handle) = self.instance_parts()?;
-        if let Some(deactivate) = descriptor.deactivate {
-            unsafe { deactivate(handle) };
+        if !self.active.get() {
+            return Ok(());
         }
-        Ok(())
+        let result = match self.instance_parts() {
+            Ok((descriptor, handle)) => {
+                if let Some(deactivate) = descriptor.deactivate {
+                    unsafe { deactivate(handle) };
+                }
+                Ok(())
+            }
+            Err(error) => Err(error),
+        };
+        self.active.set(false);
+        result
     }
 
     pub(crate) fn run(&self, sample_count: u32) -> HostResult<()> {
@@ -372,6 +392,10 @@ impl InstantiatedPlugin {
 
 impl Drop for InstantiatedPlugin {
     fn drop(&mut self) {
+        // LV2 requires deactivate() before cleanup, so do it even when the host
+        // forgot (for example because a sample-rate change replaced the live
+        // instance, or because the owner was dropped while still processing).
+        let _ = self.deactivate();
         #[cfg(all(
             feature = "system-lilv",
             any(target_os = "linux", target_os = "macos", target_os = "windows")

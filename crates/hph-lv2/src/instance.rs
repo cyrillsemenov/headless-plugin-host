@@ -565,7 +565,6 @@ impl PluginInstance for Lv2PluginInstance {
                 .live
                 .as_ref()
                 .ok_or_else(|| HostError::InitError("LV2 instance was not created".into()))?;
-            live.activate()?;
             (
                 live.features().urid_map(uri::LV2_ATOM_SEQUENCE)?,
                 live.features().urid_map(uri::LV2_MIDI_EVENT)?,
@@ -591,6 +590,14 @@ impl PluginInstance for Lv2PluginInstance {
             .map(|_| AtomBuffer::new(ATOM_BUFFER_BYTES))
             .collect();
         self.silence = vec![0.0f32; self.max_frames];
+
+        // Activate last: every fallible step above has succeeded, so the host
+        // flag and the plugin's activation state cannot diverge on error.
+        let live = self
+            .live
+            .as_ref()
+            .ok_or_else(|| HostError::InitError("LV2 instance was not created".into()))?;
+        live.activate()?;
         self.activated = true;
         Ok(())
     }

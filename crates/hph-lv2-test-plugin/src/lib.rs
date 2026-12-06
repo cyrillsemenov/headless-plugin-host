@@ -68,6 +68,7 @@ struct PluginState {
     max_block_frames: u32,
     activated: bool,
     saved_gain: Option<f32>,
+    bundle_path: Option<std::path::PathBuf>,
 }
 
 /// Copy the input atom sequence buffer to the output buffer.
@@ -547,7 +548,7 @@ unsafe fn features_are_valid(features: *const *const Lv2Feature) -> bool {
 unsafe extern "C" fn instantiate(
     _descriptor: *const Lv2Descriptor,
     _sample_rate: f64,
-    _bundle_path: *const c_char,
+    bundle_path: *const c_char,
     features: *const *const Lv2Feature,
 ) -> Lv2Handle {
     if !features_are_valid(features) {
@@ -555,6 +556,13 @@ unsafe extern "C" fn instantiate(
     }
     let Some(max_block_frames) = host_max_block_frames(features) else {
         return std::ptr::null_mut();
+    };
+    let bundle_path = if bundle_path.is_null() {
+        None
+    } else {
+        Some(std::path::PathBuf::from(
+            CStr::from_ptr(bundle_path).to_string_lossy().into_owned(),
+        ))
     };
     Box::into_raw(Box::new(PluginState {
         input: std::ptr::null_mut(),
@@ -573,6 +581,7 @@ unsafe extern "C" fn instantiate(
         max_block_frames,
         activated: false,
         saved_gain: None,
+        bundle_path,
     })) as Lv2Handle
 }
 
@@ -676,13 +685,29 @@ unsafe extern "C" fn deactivate(handle: Lv2Handle) {
     }
 }
 
+/// Record whether the instance was still active when LV2 cleanup ran.
+///
+/// The marker lets live tests prove that the host deactivates before freeing
+/// the instance. It is written into the bundle directory (which is a temporary
+/// directory for the integration fixtures).
+///
 /// # Safety
 /// `handle` must be a live handle returned by `instantiate` and must not be
 /// used after this call.
 unsafe extern "C" fn cleanup(handle: Lv2Handle) {
-    if !handle.is_null() {
-        drop(Box::from_raw(handle as *mut PluginState));
+    if handle.is_null() {
+        return;
     }
+    let state = Box::from_raw(handle as *mut PluginState);
+    if let Some(dir) = state.bundle_path.as_deref() {
+        let status = if state.activated {
+            "active"
+        } else {
+            "deactivated"
+        };
+        let _ = std::fs::write(dir.join("cleanup-state.txt"), status);
+    }
+    drop(state);
 }
 
 /// Return the descriptor at `index`.

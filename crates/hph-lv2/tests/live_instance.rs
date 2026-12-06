@@ -424,3 +424,42 @@ fn lv2_unsupported_required_feature_is_rejected() -> Result<(), Box<dyn std::err
 
     Ok(())
 }
+
+#[test]
+fn lv2_drop_deactivates_active_instance() -> Result<(), Box<dyn std::error::Error>> {
+    let bundle_dir = temp_bundle(None)?;
+    let bundle = Lv2Bundle::load(&bundle_dir.dir)?;
+    let mut instance = bundle.create_instance(Some(PLUGIN_URI))?;
+
+    instance.activate(48_000.0, 1, 512)?;
+    instance.start_processing()?;
+
+    // The test plugin records whether it was still active when LV2 `cleanup`
+    // ran. Dropping without an explicit deactivate must still call
+    // `deactivate()` before the instance is freed.
+    drop(instance);
+
+    let cleanup_state = std::fs::read_to_string(bundle_dir.dir.join("cleanup-state.txt"))?;
+    assert_eq!(cleanup_state, "deactivated");
+
+    Ok(())
+}
+
+#[test]
+fn lv2_deactivate_is_idempotent() -> Result<(), Box<dyn std::error::Error>> {
+    let bundle_dir = temp_bundle(None)?;
+    let bundle = Lv2Bundle::load(&bundle_dir.dir)?;
+    let mut instance = bundle.create_instance(Some(PLUGIN_URI))?;
+
+    instance.activate(48_000.0, 1, 512)?;
+    instance.start_processing()?;
+    instance.stop_processing();
+    instance.deactivate();
+    instance.deactivate();
+    drop(instance);
+
+    let cleanup_state = std::fs::read_to_string(bundle_dir.dir.join("cleanup-state.txt"))?;
+    assert_eq!(cleanup_state, "deactivated");
+
+    Ok(())
+}
