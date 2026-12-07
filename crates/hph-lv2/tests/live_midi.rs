@@ -179,6 +179,104 @@ fn lv2_round_trips_midi_events_through_atom_ports() -> Result<(), Box<dyn std::e
 }
 
 #[test]
+fn lv2_midi_offsets_survive_parameter_splits() -> Result<(), Box<dyn std::error::Error>> {
+    let bundle_dir = temp_bundle(None)?;
+    let bundle = Lv2Bundle::load(&bundle_dir.dir)?;
+    let mut instance = bundle.create_instance(Some(PLUGIN_URI))?;
+
+    instance.activate(48_000.0, 1, 512)?;
+    instance.start_processing()?;
+
+    // A gain change at frame 20 splits the block. The MIDI events on either
+    // side must still be delivered once and keep their original timestamps.
+    let events = [
+        note_on(3, 2, 60, 1.0),
+        ProcessEvent::ParamValue {
+            sample_offset: 20,
+            param_id: 2,
+            note_id: -1,
+            port_index: -1,
+            channel: -1,
+            key: -1,
+            value: 0.25,
+        },
+        note_on(40, 2, 64, 1.0),
+    ];
+    let out_events = render(instance.as_mut(), 64, &events)?;
+
+    assert_eq!(out_events.len(), 2);
+    assert!(matches!(
+        out_events[0],
+        ProcessEvent::NoteOn {
+            sample_offset: 3,
+            key: 60,
+            ..
+        }
+    ));
+    assert!(matches!(
+        out_events[1],
+        ProcessEvent::NoteOn {
+            sample_offset: 40,
+            key: 64,
+            ..
+        }
+    ));
+
+    instance.stop_processing();
+    instance.deactivate();
+    Ok(())
+}
+
+#[test]
+fn lv2_clamps_past_end_midi_offsets_across_splits() -> Result<(), Box<dyn std::error::Error>> {
+    let bundle_dir = temp_bundle(None)?;
+    let bundle = Lv2Bundle::load(&bundle_dir.dir)?;
+    let mut instance = bundle.create_instance(Some(PLUGIN_URI))?;
+
+    instance.activate(48_000.0, 1, 512)?;
+    instance.start_processing()?;
+
+    // Offsets at or beyond the block length must be clamped to the last frame
+    // and still delivered, even when a parameter change splits the block.
+    let events = [
+        ProcessEvent::ParamValue {
+            sample_offset: 20,
+            param_id: 2,
+            note_id: -1,
+            port_index: -1,
+            channel: -1,
+            key: -1,
+            value: 0.25,
+        },
+        note_on(64, 2, 60, 1.0),
+        note_on(200, 2, 64, 1.0),
+    ];
+    let out_events = render(instance.as_mut(), 64, &events)?;
+
+    assert_eq!(out_events.len(), 2);
+    assert!(matches!(
+        out_events[0],
+        ProcessEvent::NoteOn {
+            sample_offset: 63,
+            key: 60,
+            ..
+        }
+    ));
+    assert!(matches!(
+        out_events[1],
+        ProcessEvent::NoteOn {
+            sample_offset: 63,
+            key: 64,
+            ..
+        }
+    ));
+
+    instance.stop_processing();
+    instance.deactivate();
+    Ok(())
+}
+
+#[test]
 fn lv2_ignores_midi_events_for_unknown_input_ports() -> Result<(), Box<dyn std::error::Error>> {
     let bundle_dir = temp_bundle(None)?;
     let bundle = Lv2Bundle::load(&bundle_dir.dir)?;

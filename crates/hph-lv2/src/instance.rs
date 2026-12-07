@@ -211,20 +211,37 @@ impl Lv2PluginInstance {
     }
 
     /// Apply host parameter events to the control-port scratch values that are
-    /// connected to the live LV2 instance for each process block.
+    /// connected to the live LV2 instance.
     ///
-    /// Only input control ports are writable. Output control ports are exposed
-    /// as read-only parameters so their values can be polled after `run()`, but
-    /// attempts to overwrite them are rejected.
+    /// Used by `flush_params()`, where there is no audio block to split. All
+    /// values are applied in order (last wins), matching the block-rate control
+    /// semantics of LV2 control ports. Sample-accurate offsets are honored by
+    /// [`PluginInstance::process`] through sub-block splitting.
     ///
     /// Note and MIDI events are delivered through atom ports during
     /// [`PluginInstance::process`], not here.
     fn apply_param_events(&mut self, events: &[ProcessEvent]) -> HostResult<()> {
+        self.validate_param_events(events)?;
+        for event in events {
+            if let ProcessEvent::ParamValue {
+                param_id, value, ..
+            } = event
+            {
+                self.apply_param_value(*param_id, *value);
+            }
+        }
+        Ok(())
+    }
+
+    /// Validate parameter events without mutating control values.
+    ///
+    /// Only input control ports are writable. Output control ports are exposed
+    /// as read-only parameters so their values can be polled after `run()`, but
+    /// attempts to overwrite them are rejected.
+    fn validate_param_events(&self, events: &[ProcessEvent]) -> HostResult<()> {
         for event in events {
             match event {
-                ProcessEvent::ParamValue {
-                    param_id, value, ..
-                } => {
+                ProcessEvent::ParamValue { param_id, .. } => {
                     let port = self.control_port(*param_id).ok_or_else(|| {
                         HostError::Unsupported(format!(
                             "LV2 parameter ID {param_id} is not a control port"
@@ -235,13 +252,11 @@ impl Lv2PluginInstance {
                             "LV2 parameter ID {param_id} is a read-only output control port"
                         )));
                     }
-                    let slot = self.control_slot(*param_id).ok_or_else(|| {
-                        HostError::Unsupported(format!(
+                    if self.control_slot(*param_id).is_none() {
+                        return Err(HostError::Unsupported(format!(
                             "LV2 parameter ID {param_id} is not a control port"
-                        ))
-                    })?;
-                    let (low, high) = control_range(port);
-                    self.control_values[slot] = (*value).clamp(low, high) as f32;
+                        )));
+                    }
                 }
                 ProcessEvent::ParamMod { .. } => {
                     return Err(HostError::Unsupported(
@@ -254,6 +269,18 @@ impl Lv2PluginInstance {
             }
         }
         Ok(())
+    }
+
+    /// Store a validated input-control value, clamped to the port's range.
+    fn apply_param_value(&mut self, param_id: u32, value: f64) {
+        let Some(slot) = self.control_slot(param_id) else {
+            return;
+        };
+        let Some(port) = self.control_port(param_id) else {
+            return;
+        };
+        let (low, high) = control_range(port);
+        self.control_values[slot] = value.clamp(low, high) as f32;
     }
 
     /// Connect control, latency, CV, and atom ports to host-owned storage.
@@ -300,7 +327,25 @@ impl Lv2PluginInstance {
     /// Encode this block's MIDI events into each `midi:MidiEvent` atom input
     /// sequence. Non-MIDI atom inputs still receive a valid buffer: an empty
     /// sequence when declared as `atom:Sequence`, otherwise zeroed bytes.
+    #[cfg(test)]
     fn prepare_atom_inputs(&mut self, frames: u32, in_events: &[ProcessEvent]) -> HostResult<()> {
+        self.prepare_atom_inputs_window(0, frames, frames, in_events)
+    }
+
+    /// Encode the MIDI events for one sub-block into each atom input sequence.
+    ///
+    /// `base_offset` is the sub-block start within the original process call;
+    /// events are filtered to `[base_offset, base_offset + frames)` and their
+    /// timestamps are rebased so the plugin sees block-relative offsets.
+    /// `block_frames` is the original block length, used to clamp events at or
+    /// beyond the end into the final sub-block.
+    fn prepare_atom_inputs_window(
+        &mut self,
+        base_offset: u32,
+        frames: u32,
+        block_frames: u32,
+        in_events: &[ProcessEvent],
+    ) -> HostResult<()> {
         for (slot, binding) in self.atom_inputs.iter().enumerate() {
             if !binding.is_sequence {
                 self.atom_input_buffers[slot].as_bytes_mut().fill(0);
@@ -308,12 +353,14 @@ impl Lv2PluginInstance {
             }
             let port = Self::atom_port_index(binding)?;
             let events = if binding.accepts_midi { in_events } else { &[] };
-            events::write_sequence(
+            events::write_sequence_window(
                 self.atom_input_buffers[slot].as_bytes_mut(),
                 self.atom_sequence_urid,
                 self.midi_event_urid,
                 port,
+                base_offset,
                 frames,
+                block_frames,
                 events,
             )?;
         }
@@ -343,7 +390,18 @@ impl Lv2PluginInstance {
     }
 
     /// Decode MIDI events produced on MIDI-capable atom outputs.
+    #[cfg(test)]
     fn read_atom_outputs(&mut self, out_events: &mut Vec<ProcessEvent>) -> HostResult<()> {
+        self.read_atom_outputs_window(0, out_events)
+    }
+
+    /// Decode MIDI events produced on MIDI-capable atom outputs for one
+    /// sub-block, rebasing their timestamps by `base_offset`.
+    fn read_atom_outputs_window(
+        &mut self,
+        base_offset: u32,
+        out_events: &mut Vec<ProcessEvent>,
+    ) -> HostResult<()> {
         for (slot, binding) in self.atom_outputs.iter().enumerate() {
             if !binding.accepts_midi {
                 continue;
@@ -355,11 +413,12 @@ impl Lv2PluginInstance {
             if events::atom_type(data) != Some(self.atom_sequence_urid) {
                 continue;
             }
-            events::read_sequence(
+            events::read_sequence_window(
                 data,
                 self.atom_sequence_urid,
                 self.midi_event_urid,
                 port,
+                base_offset,
                 out_events,
             )?;
         }
@@ -697,7 +756,6 @@ impl PluginInstance for Lv2PluginInstance {
                 "Cannot process a deactivated LV2 plugin".into(),
             ));
         }
-        self.apply_param_events(in_events)?;
 
         let frames = buffers.num_frames;
         if frames > self.max_frames {
@@ -707,40 +765,110 @@ impl PluginInstance for Lv2PluginInstance {
             )));
         }
 
-        self.prepare_atom_inputs(frames as u32, in_events)?;
-        self.prepare_atom_outputs(frames as u32)?;
+        // Reject unsupported events before any control value changes so a bad
+        // event cannot leave the instance partially updated.
+        self.validate_param_events(in_events)?;
 
-        {
-            let live = self
-                .live
-                .as_ref()
-                .ok_or_else(|| HostError::ProcessError("LV2 instance was not created".into()))?;
-            for (slot, &index) in self.audio_inputs.iter().enumerate() {
-                let ptr = buffers.inputs.get(slot).map_or_else(
-                    || self.silence.as_mut_ptr(),
-                    |slice| slice.as_ptr() as *mut f32,
-                ) as *mut c_void;
-                unsafe { live.connect_port(index, ptr)? };
+        // LV2 control ports are scalar (block-rate) values, so the only way to
+        // honor sample-accurate ParamValue offsets is to split the block at
+        // change points and run a sub-block per segment. MIDI/atom events are
+        // filtered and rebased per segment, which also keeps them ordered with
+        // the parameter changes around them.
+        let mut start = 0usize;
+        let mut applied_through: Option<usize> = None;
+        loop {
+            // Apply the values that became due up to this segment's start,
+            // preserving input order so the last value at an offset wins. The
+            // scan avoids allocating on the audio thread.
+            for event in in_events {
+                if let ProcessEvent::ParamValue {
+                    sample_offset,
+                    param_id,
+                    value,
+                    ..
+                } = event
+                {
+                    let offset = (*sample_offset as usize).min(frames);
+                    let due = match applied_through {
+                        Some(applied) => offset > applied && offset <= start,
+                        None => offset <= start,
+                    };
+                    if due {
+                        self.apply_param_value(*param_id, *value);
+                    }
+                }
             }
-            for (slot, &index) in self.audio_outputs.iter().enumerate() {
-                let ptr = buffers
-                    .outputs
-                    .get_mut(slot)
-                    .map_or_else(|| self.silence.as_mut_ptr(), |slice| slice.as_mut_ptr())
-                    as *mut c_void;
-                unsafe { live.connect_port(index, ptr)? };
+            applied_through = Some(start);
+
+            // The next sub-block ends at the next parameter change, if any.
+            let mut end = frames;
+            for event in in_events {
+                if let ProcessEvent::ParamValue { sample_offset, .. } = event {
+                    let offset = (*sample_offset as usize).min(frames);
+                    if offset > start {
+                        end = end.min(offset);
+                    }
+                }
+            }
+            // A change clamped to the block end is applied after the final
+            // segment, so never emit an empty segment in the middle.
+            if end <= start && start < frames {
+                end = frames;
+            }
+            let seg_len = end - start;
+
+            self.prepare_atom_inputs_window(
+                start as u32,
+                seg_len as u32,
+                frames as u32,
+                in_events,
+            )?;
+            self.prepare_atom_outputs(seg_len as u32)?;
+
+            {
+                let live = self.live.as_ref().ok_or_else(|| {
+                    HostError::ProcessError("LV2 instance was not created".into())
+                })?;
+                for (slot, &index) in self.audio_inputs.iter().enumerate() {
+                    let ptr = buffers.inputs.get(slot).map_or_else(
+                        || unsafe { self.silence.as_mut_ptr().add(start) },
+                        |slice| unsafe { slice.as_ptr().add(start) as *mut f32 },
+                    ) as *mut c_void;
+                    unsafe { live.connect_port(index, ptr)? };
+                }
+                for (slot, &index) in self.audio_outputs.iter().enumerate() {
+                    let ptr = buffers.outputs.get_mut(slot).map_or_else(
+                        || unsafe { self.silence.as_mut_ptr().add(start) },
+                        |slice| unsafe { slice.as_mut_ptr().add(start) },
+                    ) as *mut c_void;
+                    unsafe { live.connect_port(index, ptr)? };
+                }
+                live.run(seg_len as u32)?;
+            }
+            self.read_atom_outputs_window(start as u32, out_events)?;
+
+            start = end;
+            if start >= frames {
+                break;
             }
         }
-        // Static ports stay connected to host-owned storage from activation;
-        // only audio ports need reconnecting because the caller supplies new
-        // buffers for each block.
 
-        let live = self
-            .live
-            .as_ref()
-            .ok_or_else(|| HostError::ProcessError("LV2 instance was not created".into()))?;
-        live.run(frames as u32)?;
-        self.read_atom_outputs(out_events)?;
+        // Changes exactly at the block end stay pending for the next block.
+        for event in in_events {
+            if let ProcessEvent::ParamValue {
+                sample_offset,
+                param_id,
+                value,
+                ..
+            } = event
+            {
+                let offset = (*sample_offset as usize).min(frames);
+                if applied_through.is_some_and(|applied| offset > applied) {
+                    self.apply_param_value(*param_id, *value);
+                }
+            }
+        }
+
         if self.latency_port.is_some() {
             self.latency = Some(self.latency_value.round().max(0.0) as u32);
         }

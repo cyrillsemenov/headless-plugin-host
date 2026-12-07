@@ -92,6 +92,86 @@ pub(crate) fn write_sequence(
     Ok(len)
 }
 
+/// Encode the MIDI events that fall inside a sub-block window as an
+/// `atom:Sequence`.
+///
+/// Only events whose sample offset is in `[base_offset, base_offset + frames)`
+/// are written, and their timestamps are rebased relative to `base_offset`.
+/// This lets a process block be split at sample-accurate parameter changes
+/// while keeping MIDI delivery ordered with them.
+///
+/// Offsets at or beyond the original block length (`block_frames`) are clamped
+/// to the last frame, matching [`write_sequence`], so an end-of-block event is
+/// still delivered by the final sub-block instead of being dropped.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn write_sequence_window(
+    buffer: &mut [u8],
+    sequence_type: u32,
+    midi_event_type: u32,
+    midi_port: u16,
+    base_offset: u32,
+    frames: u32,
+    block_frames: u32,
+    events: &[ProcessEvent],
+) -> HostResult<usize> {
+    if buffer.len() < SEQUENCE_HEADER_BYTES {
+        return Err(HostError::ProcessError(
+            "LV2 atom sequence buffer is too small".into(),
+        ));
+    }
+
+    put_u32(buffer, 0, 0);
+    put_u32(buffer, 4, sequence_type);
+    put_u32(buffer, 8, 0);
+    put_u32(buffer, 12, 0);
+
+    let window_end = base_offset.saturating_add(frames);
+    let max_offset = frames.saturating_sub(1);
+    let block_max = block_frames.saturating_sub(1);
+    let mut len = SEQUENCE_HEADER_BYTES;
+
+    for event in events {
+        let Some((sample_offset, data, data_len)) = midi_event(event, midi_port)? else {
+            continue;
+        };
+        let sample_offset = sample_offset.min(block_max);
+        if sample_offset < base_offset || sample_offset >= window_end {
+            continue;
+        }
+        let relative_offset = sample_offset - base_offset;
+
+        let event_size = EVENT_HEADER_BYTES
+            .checked_add(padded_size(data_len).ok_or_else(|| {
+                HostError::ProcessError("LV2 atom sequence event size overflowed".into())
+            })?)
+            .ok_or_else(|| {
+                HostError::ProcessError("LV2 atom sequence event size overflowed".into())
+            })?;
+        let end = len
+            .checked_add(event_size)
+            .ok_or_else(|| HostError::ProcessError("LV2 atom sequence size overflowed".into()))?;
+        if end > buffer.len() {
+            return Err(HostError::ProcessError(
+                "LV2 atom sequence buffer is too small for MIDI event".into(),
+            ));
+        }
+
+        put_i64(buffer, len, i64::from(relative_offset.min(max_offset)));
+        put_u32(buffer, len + 8, data_len as u32);
+        put_u32(buffer, len + 12, midi_event_type);
+        buffer[len + EVENT_HEADER_BYTES..len + EVENT_HEADER_BYTES + data_len]
+            .copy_from_slice(&data[..data_len]);
+        buffer[len + EVENT_HEADER_BYTES + data_len..end].fill(0);
+
+        len = end;
+    }
+
+    let body_size = u32::try_from(len - ATOM_HEADER_BYTES)
+        .map_err(|_| HostError::ProcessError("LV2 atom sequence is too large".into()))?;
+    put_u32(buffer, 0, body_size);
+    Ok(len)
+}
+
 /// Type of the atom stored at the start of an LV2 port buffer.
 pub(crate) fn atom_type(data: &[u8]) -> Option<u32> {
     read_u32(data, 4)
@@ -102,11 +182,28 @@ pub(crate) fn atom_type(data: &[u8]) -> Option<u32> {
 /// Only events whose body type matches `midi_event_type` are considered.
 /// Non-MIDI atoms, malformed MIDI messages, and system-exclusive messages are
 /// skipped. Sequence-level layout errors are reported as `ProcessError`.
+#[cfg(test)]
 pub(crate) fn read_sequence(
     data: &[u8],
     sequence_type: u32,
     midi_event_type: u32,
     midi_port: u16,
+    out: &mut Vec<ProcessEvent>,
+) -> HostResult<()> {
+    read_sequence_window(data, sequence_type, midi_event_type, midi_port, 0, out)
+}
+
+/// Decode an `atom:Sequence` and add `base_offset` to every emitted timestamp.
+///
+/// Used when a process block was split into sub-blocks: the plugin reports
+/// timestamps relative to the sub-block, and the host rebases them back to the
+/// original block.
+pub(crate) fn read_sequence_window(
+    data: &[u8],
+    sequence_type: u32,
+    midi_event_type: u32,
+    midi_port: u16,
+    base_offset: u32,
     out: &mut Vec<ProcessEvent>,
 ) -> HostResult<()> {
     if data.len() < SEQUENCE_HEADER_BYTES {
@@ -183,7 +280,12 @@ pub(crate) fn read_sequence(
                 .ok_or_else(|| {
                     HostError::ProcessError("LV2 atom sequence event body is truncated".into())
                 })?;
-            push_midi_event(body, sample_offset, midi_port, out);
+            push_midi_event(
+                body,
+                sample_offset.saturating_add(base_offset),
+                midi_port,
+                out,
+            );
         }
 
         pos = next;
@@ -633,5 +735,79 @@ mod tests {
         assert!(read_sequence(&huge_body[..len], SEQUENCE_TYPE, MIDI_TYPE, 0, &mut out).is_err());
 
         assert!(read_sequence(&buffer[..len - 1], SEQUENCE_TYPE, MIDI_TYPE, 0, &mut out).is_err());
+    }
+
+    #[test]
+    fn sub_block_windows_filter_and_rebase_events() {
+        let events = [note_on(3, 0, 0, 60, 1.0), note_on(40, 0, 0, 61, 1.0)];
+        let mut buffer = [0; 96];
+        let len = write_sequence_window(
+            &mut buffer,
+            SEQUENCE_TYPE,
+            MIDI_TYPE,
+            0,
+            16,
+            32,
+            64,
+            &events,
+        )
+        .unwrap();
+
+        // Only the event at 40 is inside [16, 48) and it is rebased to 24.
+        assert_eq!(len, SEQUENCE_HEADER_BYTES + 24);
+        assert_eq!(u32_at(&buffer, 0), 32);
+        assert_eq!(i64_at(&buffer, SEQUENCE_HEADER_BYTES), 24);
+
+        let mut out = Vec::new();
+        read_sequence_window(&buffer[..len], SEQUENCE_TYPE, MIDI_TYPE, 0, 16, &mut out).unwrap();
+        assert!(matches!(
+            out[0],
+            ProcessEvent::NoteOn {
+                sample_offset: 40,
+                key: 61,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn sub_block_windows_exclude_events_at_the_end() {
+        let events = [note_on(48, 0, 0, 60, 1.0)];
+        let mut buffer = [0; 64];
+        let len = write_sequence_window(
+            &mut buffer,
+            SEQUENCE_TYPE,
+            MIDI_TYPE,
+            0,
+            16,
+            32,
+            64,
+            &events,
+        )
+        .unwrap();
+
+        // Frame 48 belongs to the next sub-block, not this one.
+        assert_eq!(len, SEQUENCE_HEADER_BYTES);
+    }
+
+    #[test]
+    fn sub_block_windows_clamp_past_end_events_to_last_frame() {
+        let events = [note_on(200, 0, 0, 60, 1.0)];
+        let mut buffer = [0; 64];
+        let len = write_sequence_window(
+            &mut buffer,
+            SEQUENCE_TYPE,
+            MIDI_TYPE,
+            0,
+            32,
+            32,
+            64,
+            &events,
+        )
+        .unwrap();
+
+        // Offsets beyond the block length are clamped into the final window.
+        assert_eq!(len, SEQUENCE_HEADER_BYTES + 24);
+        assert_eq!(i64_at(&buffer, SEQUENCE_HEADER_BYTES), 31);
     }
 }

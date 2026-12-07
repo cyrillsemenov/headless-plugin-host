@@ -31,6 +31,18 @@ fn param_event(param_id: u32, value: f64) -> ProcessEvent {
     }
 }
 
+fn gain_event_at(sample_offset: u32, value: f64) -> ProcessEvent {
+    ProcessEvent::ParamValue {
+        sample_offset,
+        param_id: 2,
+        note_id: -1,
+        port_index: -1,
+        channel: -1,
+        key: -1,
+        value,
+    }
+}
+
 #[test]
 fn lv2_bundle_reports_ports_params_and_latency_probe() -> Result<(), Box<dyn std::error::Error>> {
     let bundle_dir = temp_bundle(None)?;
@@ -165,6 +177,43 @@ fn lv2_output_control_is_readonly_and_polls_after_run() -> Result<(), Box<dyn st
         instance.process(&mut buffers, &[gain_event(0.25)], &mut out_events)?;
     }
     assert_eq!(instance.get_param_value(8), Some(0.25));
+
+    instance.stop_processing();
+    instance.deactivate();
+
+    Ok(())
+}
+
+#[test]
+fn lv2_param_offset_is_sample_accurate() -> Result<(), Box<dyn std::error::Error>> {
+    let bundle_dir = temp_bundle(None)?;
+    let bundle = Lv2Bundle::load(&bundle_dir.dir)?;
+    let mut instance = bundle.create_instance(Some(PLUGIN_URI))?;
+    let mut out_events = Vec::new();
+
+    instance.activate(48_000.0, 1, 512)?;
+    instance.start_processing()?;
+
+    let input = vec![1.0f32; 64];
+    let mut output = vec![0.0f32; input.len()];
+    {
+        let inputs: [&[f32]; 1] = [&input];
+        let mut outputs: [&mut [f32]; 1] = [&mut output];
+        let mut buffers = AudioProcessBuffers {
+            inputs: &inputs,
+            outputs: &mut outputs,
+            num_frames: input.len(),
+            steady_time: 0,
+        };
+        instance.process(&mut buffers, &[gain_event_at(32, 0.25)], &mut out_events)?;
+    }
+
+    // The fixture applies one control value per `run()`. If the host splits the
+    // block at the parameter offset, the first half uses the previous gain and
+    // the second half uses the new one.
+    assert_eq!(output[..32], vec![0.5f32; 32]);
+    assert_eq!(output[32..], vec![0.25f32; 32]);
+    assert_eq!(instance.get_param_value(2), Some(0.25));
 
     instance.stop_processing();
     instance.deactivate();
