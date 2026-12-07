@@ -8,7 +8,10 @@
 //!
 //! Path properties (`atom#Path`) that point inside the per-instance state
 //! directory are stored as portable relative paths and materialised under the
-//! destination instance's own state directory on restore.
+//! destination instance's own state directory on restore. Paths outside that
+//! directory are rejected on save and restore, so a state blob can only refer
+//! to files that travel with it. Aggregate property, path, and file budgets
+//! bound the memory and disk consumed by an untrusted state blob.
 
 use crate::features::HostFeatures;
 use crate::uri;
@@ -25,9 +28,34 @@ const MAGIC: &[u8; 4] = b"HPHL";
 const VERSION: u32 = 1;
 const STATE_FLAGS: u32 = LV2_STATE_IS_POD | LV2_STATE_IS_PORTABLE;
 
-const MAX_STATE_VALUE_BYTES: usize = 64 * 1024 * 1024;
-const MAX_STATE_FILE_BYTES: usize = 64 * 1024 * 1024;
-const MAX_STATE_FILES: usize = 4096;
+/// Aggregate and per-item limits applied to saved and restored state.
+#[derive(Clone, Copy, Debug)]
+struct StateLimits {
+    /// Maximum size of one property value.
+    max_value_bytes: usize,
+    /// Maximum size of the encoded blob itself.
+    max_blob_bytes: usize,
+    /// Maximum aggregate size of property values and file data.
+    max_total_bytes: usize,
+    /// Maximum aggregate size of property keys/types and file paths.
+    max_path_bytes: usize,
+    /// Maximum size of one state file.
+    max_file_bytes: usize,
+    /// Maximum number of state files.
+    max_files: usize,
+    /// Maximum number of state properties.
+    max_properties: usize,
+}
+
+const DEFAULT_STATE_LIMITS: StateLimits = StateLimits {
+    max_value_bytes: 64 * 1024 * 1024,
+    max_blob_bytes: 128 * 1024 * 1024,
+    max_total_bytes: 128 * 1024 * 1024,
+    max_path_bytes: 1024 * 1024,
+    max_file_bytes: 64 * 1024 * 1024,
+    max_files: 4096,
+    max_properties: 4096,
+};
 
 /// Minimum encoded size of a property: four length/flags fields.
 const MIN_PROPERTY_BYTES: usize = 16;
@@ -57,6 +85,12 @@ struct StateBlob {
 
 impl StateBlob {
     fn encode(&self) -> HostResult<Vec<u8>> {
+        self.encode_with_limits(&DEFAULT_STATE_LIMITS)
+    }
+
+    fn encode_with_limits(&self, limits: &StateLimits) -> HostResult<Vec<u8>> {
+        self.validate(limits)?;
+
         let mut out = Vec::new();
         out.extend_from_slice(MAGIC);
         out.extend_from_slice(&VERSION.to_le_bytes());
@@ -76,10 +110,69 @@ impl StateBlob {
             push_bytes(&mut out, &file.data)?;
         }
 
+        if out.len() > limits.max_blob_bytes {
+            return Err(budget_error("encoded blob exceeds the host limit"));
+        }
         Ok(out)
     }
 
+    fn validate(&self, limits: &StateLimits) -> HostResult<()> {
+        if self.properties.len() > limits.max_properties {
+            return Err(budget_error("too many state properties"));
+        }
+        if self.files.len() > limits.max_files {
+            return Err(budget_error("too many state files"));
+        }
+
+        let mut total_bytes = 0usize;
+        let mut path_bytes = 0usize;
+        for property in &self.properties {
+            if property.value.len() > limits.max_value_bytes {
+                return Err(budget_error("state property is too large"));
+            }
+            let name_bytes = property.key.len() + property.type_uri.len();
+            charge(
+                &mut path_bytes,
+                name_bytes,
+                limits.max_path_bytes,
+                "property keys and types exceed the host limit",
+            )?;
+            charge(
+                &mut total_bytes,
+                property.value.len() + name_bytes,
+                limits.max_total_bytes,
+                "state payload exceeds the host limit",
+            )?;
+        }
+        for file in &self.files {
+            if file.data.len() > limits.max_file_bytes {
+                return Err(budget_error("state file is too large"));
+            }
+            charge(
+                &mut path_bytes,
+                file.relative_path.len(),
+                limits.max_path_bytes,
+                "state file paths exceed the host limit",
+            )?;
+            charge(
+                &mut total_bytes,
+                file.data.len() + file.relative_path.len(),
+                limits.max_total_bytes,
+                "state payload exceeds the host limit",
+            )?;
+        }
+        Ok(())
+    }
+
     fn decode(data: &[u8]) -> HostResult<Self> {
+        Self::decode_with_limits(data, &DEFAULT_STATE_LIMITS)
+    }
+
+    fn decode_with_limits(data: &[u8], limits: &StateLimits) -> HostResult<Self> {
+        if data.len() > limits.max_blob_bytes {
+            return Err(budget_error("encoded blob exceeds the host limit"));
+        }
+
         let mut reader = Reader::new(data);
         let magic = reader
             .take(4)
@@ -103,11 +196,16 @@ impl StateBlob {
             .u32()
             .ok_or_else(|| invalid_state("missing property count"))?
             as usize;
+        if property_count > limits.max_properties {
+            return Err(invalid_state("too many state properties"));
+        }
         if property_count > reader.remaining() / MIN_PROPERTY_BYTES {
             return Err(invalid_state("invalid property count"));
         }
 
         let mut properties = Vec::with_capacity(property_count);
+        let mut total_bytes = 0usize;
+        let mut path_bytes = 0usize;
         for _ in 0..property_count {
             let key = reader
                 .string()
@@ -121,6 +219,22 @@ impl StateBlob {
             let value = reader
                 .bytes()
                 .ok_or_else(|| invalid_state("truncated property value"))?;
+            if value.len() > limits.max_value_bytes {
+                return Err(invalid_state("state property is too large"));
+            }
+            let name_bytes = key.len() + type_uri.len();
+            charge(
+                &mut path_bytes,
+                name_bytes,
+                limits.max_path_bytes,
+                "property keys and types exceed the host limit",
+            )?;
+            charge(
+                &mut total_bytes,
+                value.len() + name_bytes,
+                limits.max_total_bytes,
+                "state payload exceeds the host limit",
+            )?;
             properties.push(StateProperty {
                 key,
                 type_uri,
@@ -132,6 +246,9 @@ impl StateBlob {
         let file_count = reader
             .u32()
             .ok_or_else(|| invalid_state("missing file count"))? as usize;
+        if file_count > limits.max_files {
+            return Err(invalid_state("too many state files"));
+        }
         if file_count > reader.remaining() / MIN_FILE_BYTES {
             return Err(invalid_state("invalid file count"));
         }
@@ -151,9 +268,21 @@ impl StateBlob {
             let data = reader
                 .bytes()
                 .ok_or_else(|| invalid_state("truncated file data"))?;
-            if data.len() > MAX_STATE_FILE_BYTES {
+            if data.len() > limits.max_file_bytes {
                 return Err(invalid_state("state file is too large"));
             }
+            charge(
+                &mut path_bytes,
+                relative_path.len(),
+                limits.max_path_bytes,
+                "state file paths exceed the host limit",
+            )?;
+            charge(
+                &mut total_bytes,
+                data.len() + relative_path.len(),
+                limits.max_total_bytes,
+                "state payload exceeds the host limit",
+            )?;
             files.push(StateFile {
                 relative_path,
                 data,
@@ -174,6 +303,20 @@ impl StateBlob {
 
 fn invalid_state(message: &str) -> HostError {
     HostError::StateError(format!("Invalid LV2 state blob: {message}"))
+}
+
+fn budget_error(message: &str) -> HostError {
+    HostError::StateError(format!("LV2 state exceeds the host limit: {message}"))
+}
+
+fn charge(total: &mut usize, amount: usize, limit: usize, message: &str) -> HostResult<()> {
+    *total = total
+        .checked_add(amount)
+        .ok_or_else(|| budget_error(message))?;
+    if *total > limit {
+        return Err(budget_error(message));
+    }
+    Ok(())
 }
 
 fn push_len(out: &mut Vec<u8>, len: usize) -> HostResult<()> {
@@ -237,6 +380,8 @@ impl<'a> Reader<'a> {
 struct SaveContext {
     features: *const HostFeatures,
     properties: Vec<StateProperty>,
+    total_bytes: usize,
+    path_bytes: usize,
     failed: Option<String>,
 }
 
@@ -253,8 +398,9 @@ unsafe extern "C" fn store_cb(
     }
     let context = unsafe { &mut *(handle as *mut SaveContext) };
     let features = unsafe { &*context.features };
+    let limits = &DEFAULT_STATE_LIMITS;
 
-    if size > MAX_STATE_VALUE_BYTES {
+    if size > limits.max_value_bytes {
         context.failed = Some("LV2 state property exceeds the host size limit".into());
         return Lv2StateStatus::ErrNoSpace;
     }
@@ -271,6 +417,34 @@ unsafe extern "C" fn store_cb(
         context.failed = Some(format!("LV2 state type URID {type_} is not mapped"));
         return Lv2StateStatus::ErrUnknown;
     };
+
+    if context.properties.len() >= limits.max_properties {
+        context.failed = Some("LV2 state has too many properties".into());
+        return Lv2StateStatus::ErrNoSpace;
+    }
+    let name_bytes = key.len() + type_uri.len();
+    let Some(path_bytes) = context.path_bytes.checked_add(name_bytes) else {
+        context.failed = Some("LV2 state property paths exceed the host limit".into());
+        return Lv2StateStatus::ErrNoSpace;
+    };
+    if path_bytes > limits.max_path_bytes {
+        context.failed = Some("LV2 state property paths exceed the host limit".into());
+        return Lv2StateStatus::ErrNoSpace;
+    }
+    let Some(total_bytes) = context
+        .total_bytes
+        .checked_add(size)
+        .and_then(|total| total.checked_add(name_bytes))
+    else {
+        context.failed = Some("LV2 state properties exceed the host limit".into());
+        return Lv2StateStatus::ErrNoSpace;
+    };
+    if total_bytes > limits.max_total_bytes {
+        context.failed = Some("LV2 state properties exceed the host limit".into());
+        return Lv2StateStatus::ErrNoSpace;
+    }
+    context.path_bytes = path_bytes;
+    context.total_bytes = total_bytes;
 
     let value = if size == 0 {
         Vec::new()
@@ -347,6 +521,8 @@ pub(crate) fn save(
     let mut context = SaveContext {
         features,
         properties: Vec::new(),
+        total_bytes: 0,
+        path_bytes: 0,
         failed: None,
     };
     let feature_array = features.as_feature_array();
@@ -374,9 +550,7 @@ pub(crate) fn save(
 
     for property in &mut context.properties {
         if property.type_uri == uri::LV2_ATOM_PATH {
-            if let Some(value) = abstract_path_value(features, &property.value) {
-                property.value = value;
-            }
+            property.value = portable_path_value(features, &property.value)?;
         }
     }
 
@@ -410,7 +584,7 @@ pub(crate) fn restore(
         let key = features.urid_map(&property.key)?;
         let type_urid = features.urid_map(&property.type_uri)?;
         let value = if property.type_uri == uri::LV2_ATOM_PATH {
-            absolute_path_value(features, &property.value, &written).unwrap_or(property.value)
+            restore_path_value(features, &property.value, &written)?
         } else {
             property.value
         };
@@ -458,6 +632,9 @@ fn status_error(status: Lv2StateStatus) -> HostError {
 }
 
 fn collect_files(root: &Path) -> HostResult<Vec<StateFile>> {
+    let limits = &DEFAULT_STATE_LIMITS;
+    let mut total_bytes = 0usize;
+    let mut path_bytes = 0usize;
     let mut files = Vec::new();
     if !root.exists() {
         return Ok(files);
@@ -498,13 +675,24 @@ fn collect_files(root: &Path) -> HostResult<Vec<StateFile>> {
                     path.display()
                 ))
             })?;
+            if files.len() >= limits.max_files {
+                return Err(HostError::StateError(
+                    "LV2 state contains too many files".into(),
+                ));
+            }
+            charge(
+                &mut path_bytes,
+                relative_path.len(),
+                limits.max_path_bytes,
+                "state file paths exceed the host limit",
+            )?;
             let metadata = entry.metadata().map_err(|error| {
                 HostError::StateError(format!(
                     "Cannot inspect LV2 state file '{}': {error}",
                     path.display()
                 ))
             })?;
-            if metadata.len() > MAX_STATE_FILE_BYTES as u64 {
+            if metadata.len() > limits.max_file_bytes as u64 {
                 return Err(HostError::StateError(format!(
                     "LV2 state file '{}' exceeds the host size limit",
                     path.display()
@@ -516,15 +704,22 @@ fn collect_files(root: &Path) -> HostResult<Vec<StateFile>> {
                     path.display()
                 ))
             })?;
+            if data.len() > limits.max_file_bytes {
+                return Err(HostError::StateError(format!(
+                    "LV2 state file '{}' exceeds the host size limit",
+                    path.display()
+                )));
+            }
+            charge(
+                &mut total_bytes,
+                data.len() + relative_path.len(),
+                limits.max_total_bytes,
+                "state payload exceeds the host limit",
+            )?;
             files.push(StateFile {
                 relative_path,
                 data,
             });
-            if files.len() > MAX_STATE_FILES {
-                return Err(HostError::StateError(
-                    "LV2 state contains too many files".into(),
-                ));
-            }
         }
     }
 
@@ -619,33 +814,53 @@ fn nul_terminated(value: &str) -> Vec<u8> {
     out
 }
 
-fn abstract_path_value(features: &HostFeatures, value: &[u8]) -> Option<Vec<u8>> {
-    let value = path_string(value)?;
+fn portable_path_value(features: &HostFeatures, value: &[u8]) -> HostResult<Vec<u8>> {
+    let value = path_string(value).ok_or_else(|| {
+        HostError::StateError("LV2 state path property is empty or not valid UTF-8".into())
+    })?;
     let path = Path::new(value);
     if !path.is_absolute() {
-        return None;
+        safe_relative_path(value).ok_or_else(|| {
+            HostError::StateError("LV2 state path property escapes the state directory".into())
+        })?;
+        return Ok(nul_terminated(value));
     }
-    let abstract_path = features.abstract_state_path(path)?;
-    Some(nul_terminated(&abstract_path))
+
+    let abstract_path = features.abstract_state_path(path).ok_or_else(|| {
+        HostError::StateError(
+            "LV2 state path property points outside the instance state directory".into(),
+        )
+    })?;
+    Ok(nul_terminated(&abstract_path))
 }
 
-fn absolute_path_value(
+fn restore_path_value(
     features: &HostFeatures,
     value: &[u8],
     written: &HashSet<PathBuf>,
-) -> Option<Vec<u8>> {
-    let value = path_string(value)?;
-    let path = Path::new(value);
-    if path.is_absolute() {
-        return None;
+) -> HostResult<Vec<u8>> {
+    let value = path_string(value)
+        .ok_or_else(|| invalid_state("state path property is empty or not valid UTF-8"))?;
+    if Path::new(value).is_absolute() {
+        return Err(invalid_state(
+            "state path property is absolute; only paths inside the state directory are portable",
+        ));
     }
 
-    let relative = safe_relative_path(value)?;
+    let relative = safe_relative_path(value)
+        .ok_or_else(|| invalid_state("state path property escapes the state directory"))?;
     if !written.contains(&relative) {
-        return None;
+        return Err(invalid_state(
+            "state path property references a file that is not part of the state",
+        ));
     }
-    let absolute = features.absolute_state_path(&relative)?;
-    Some(nul_terminated(absolute.to_str()?))
+    let absolute = features
+        .absolute_state_path(&relative)
+        .ok_or_else(|| invalid_state("cannot resolve the state path property"))?;
+    let absolute = absolute
+        .to_str()
+        .ok_or_else(|| invalid_state("state path property is not valid UTF-8"))?;
+    Ok(nul_terminated(absolute))
 }
 
 #[cfg(test)]
@@ -792,6 +1007,34 @@ mod tests {
         let free = unsafe { &*(data as *const Lv2StateFreePath) };
         if let Some(free_fn) = free.free_path {
             unsafe { free_fn(free.handle, path) };
+        }
+    }
+
+    unsafe extern "C" fn save_absolute_path(
+        _instance: Lv2Handle,
+        store: Lv2StateStoreFn,
+        handle: Lv2StateHandle,
+        _flags: u32,
+        features: *const *const Lv2Feature,
+    ) -> Lv2StateStatus {
+        let Some(key) = (unsafe { map_uri(features, FILE_KEY_URI) }) else {
+            return Lv2StateStatus::ErrNoFeature;
+        };
+        let Some(path_type) = (unsafe { map_uri(features, uri::LV2_ATOM_PATH) }) else {
+            return Lv2StateStatus::ErrNoFeature;
+        };
+
+        let outside = std::env::temp_dir().join("hph-outside-state-file");
+        let value = nul_terminated(&outside.to_string_lossy());
+        unsafe {
+            store(
+                handle,
+                key,
+                value.as_ptr() as *const c_void,
+                value.len(),
+                path_type,
+                0,
+            )
         }
     }
 
@@ -1006,6 +1249,181 @@ mod tests {
         assert!(path.is_absolute());
         assert!(path.ends_with("note.txt"));
         assert_eq!(probe.file.as_deref(), Some(&b"file-data"[..]));
+        Ok(())
+    }
+
+    fn test_limits() -> StateLimits {
+        StateLimits {
+            max_value_bytes: 1024,
+            max_blob_bytes: 1024 * 1024,
+            max_total_bytes: 1024 * 1024,
+            max_path_bytes: 1024,
+            max_file_bytes: 1024,
+            max_files: 16,
+            max_properties: 16,
+        }
+    }
+
+    /// A blob whose budget usage is easy to reason about:
+    /// path bytes = "k" + "t" + "f" = 3, total bytes = 3 + 1 + 1 + 2 + 1 = 8.
+    fn budget_blob() -> StateBlob {
+        StateBlob {
+            flags: STATE_FLAGS,
+            properties: vec![StateProperty {
+                key: "k".into(),
+                type_uri: "t".into(),
+                flags: 0,
+                value: vec![1, 2, 3],
+            }],
+            files: vec![StateFile {
+                relative_path: "f".into(),
+                data: vec![4, 5],
+            }],
+        }
+    }
+
+    fn path_property(value: &[u8]) -> StateBlob {
+        StateBlob {
+            flags: STATE_FLAGS,
+            properties: vec![StateProperty {
+                key: FILE_KEY_URI.into(),
+                type_uri: uri::LV2_ATOM_PATH.into(),
+                flags: 0,
+                value: value.to_vec(),
+            }],
+            files: Vec::new(),
+        }
+    }
+
+    fn assert_restore_rejects(blob: &StateBlob) -> HostResult<()> {
+        let features = HostFeatures::new(512)?;
+        let bytes = blob.encode()?;
+        let interface = Lv2StateInterface {
+            save: None,
+            restore: Some(restore_probe),
+        };
+        let mut probe = RestoreProbe::default();
+        let result = restore(
+            &interface,
+            &mut probe as *mut RestoreProbe as Lv2Handle,
+            &features,
+            &bytes,
+        );
+        assert!(result.is_err());
+        assert!(probe.value.is_empty());
+        assert!(probe.path.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn restore_rejects_absolute_path_property() -> HostResult<()> {
+        let outside = std::env::temp_dir().join("hph-outside-state-file");
+        assert_restore_rejects(&path_property(&nul_terminated(&outside.to_string_lossy())))
+    }
+
+    #[test]
+    fn restore_rejects_escaping_path_property() -> HostResult<()> {
+        assert_restore_rejects(&path_property(b"../escape\0"))
+    }
+
+    #[test]
+    fn restore_rejects_missing_state_file_property() -> HostResult<()> {
+        assert_restore_rejects(&path_property(b"missing.bin\0"))
+    }
+
+    #[test]
+    fn save_rejects_paths_outside_the_state_directory() -> HostResult<()> {
+        let features = HostFeatures::new(512)?;
+        let interface = Lv2StateInterface {
+            save: Some(save_absolute_path),
+            restore: None,
+        };
+        assert!(save(&interface, std::ptr::null_mut(), &features).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn decode_enforces_per_item_limits() -> HostResult<()> {
+        let encoded = budget_blob().encode()?;
+
+        let mut limits = test_limits();
+        limits.max_value_bytes = 2;
+        assert!(StateBlob::decode_with_limits(&encoded, &limits).is_err());
+        limits.max_value_bytes = 3;
+        assert!(StateBlob::decode_with_limits(&encoded, &limits).is_ok());
+
+        let mut limits = test_limits();
+        limits.max_file_bytes = 1;
+        assert!(StateBlob::decode_with_limits(&encoded, &limits).is_err());
+        limits.max_file_bytes = 2;
+        assert!(StateBlob::decode_with_limits(&encoded, &limits).is_ok());
+
+        let mut limits = test_limits();
+        limits.max_properties = 0;
+        assert!(StateBlob::decode_with_limits(&encoded, &limits).is_err());
+        limits.max_properties = 1;
+        assert!(StateBlob::decode_with_limits(&encoded, &limits).is_ok());
+
+        let mut limits = test_limits();
+        limits.max_files = 0;
+        assert!(StateBlob::decode_with_limits(&encoded, &limits).is_err());
+        limits.max_files = 1;
+        assert!(StateBlob::decode_with_limits(&encoded, &limits).is_ok());
+        Ok(())
+    }
+
+    #[test]
+    fn decode_enforces_path_budget_boundary() -> HostResult<()> {
+        let encoded = budget_blob().encode()?;
+        let mut limits = test_limits();
+        limits.max_path_bytes = 2;
+        assert!(StateBlob::decode_with_limits(&encoded, &limits).is_err());
+        limits.max_path_bytes = 3;
+        assert!(StateBlob::decode_with_limits(&encoded, &limits).is_ok());
+        Ok(())
+    }
+
+    #[test]
+    fn decode_enforces_total_budget_boundary() -> HostResult<()> {
+        let encoded = budget_blob().encode()?;
+        let mut limits = test_limits();
+        limits.max_total_bytes = 7;
+        assert!(StateBlob::decode_with_limits(&encoded, &limits).is_err());
+        limits.max_total_bytes = 8;
+        assert!(StateBlob::decode_with_limits(&encoded, &limits).is_ok());
+        Ok(())
+    }
+
+    #[test]
+    fn encode_enforces_total_budget_boundary() {
+        let blob = budget_blob();
+        let mut limits = test_limits();
+        limits.max_total_bytes = 7;
+        assert!(blob.encode_with_limits(&limits).is_err());
+        limits.max_total_bytes = 8;
+        assert!(blob.encode_with_limits(&limits).is_ok());
+    }
+
+    #[test]
+    fn decode_enforces_blob_budget_boundary() -> HostResult<()> {
+        let encoded = budget_blob().encode()?;
+        let mut limits = test_limits();
+        limits.max_blob_bytes = encoded.len() - 1;
+        assert!(StateBlob::decode_with_limits(&encoded, &limits).is_err());
+        limits.max_blob_bytes = encoded.len();
+        assert!(StateBlob::decode_with_limits(&encoded, &limits).is_ok());
+        Ok(())
+    }
+
+    #[test]
+    fn encode_enforces_blob_budget_boundary() -> HostResult<()> {
+        let blob = budget_blob();
+        let encoded = blob.encode()?;
+        let mut limits = test_limits();
+        limits.max_blob_bytes = encoded.len() - 1;
+        assert!(blob.encode_with_limits(&limits).is_err());
+        limits.max_blob_bytes = encoded.len();
+        assert!(blob.encode_with_limits(&limits).is_ok());
         Ok(())
     }
 }
