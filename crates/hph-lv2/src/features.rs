@@ -313,8 +313,9 @@ struct FeatureData {
     bounded_block_length_uri: CString,
     options_uri: CString,
     max_block_value: i32,
+    min_block_value: i32,
     sequence_size_value: i32,
-    options: [Lv2OptionsOption; 3],
+    options: [Lv2OptionsOption; 4],
     map: Lv2UridMap,
     unmap: Lv2UridUnmap,
     state_map_path: Lv2StateMapPath,
@@ -362,8 +363,9 @@ impl HostFeatures {
             bounded_block_length_uri,
             options_uri,
             max_block_value: 0,
+            min_block_value: 0,
             sequence_size_value: 0,
-            options: [Lv2OptionsOption::default(); 3],
+            options: [Lv2OptionsOption::default(); 4],
             map: Lv2UridMap {
                 handle: std::ptr::null_mut(),
                 map: Some(map_uri_cb),
@@ -464,12 +466,25 @@ impl HostFeatures {
 
         let atom_int = data.store.map(uri::LV2_ATOM_INT)?;
         let max_block_length = data.store.map(uri::LV2_BUF_SIZE_MAX_BLOCK_LENGTH)?;
+        let min_block_length = data.store.map(uri::LV2_BUF_SIZE_MIN_BLOCK_LENGTH)?;
         let sequence_size_key = data.store.map(uri::LV2_BUF_SIZE_SEQUENCE_SIZE)?;
         data.max_block_value = max_block_frames.min(i32::MAX as u32) as i32;
+        // The host accepts any positive block length up to the advertised
+        // maximum, so the lower bound is one frame.
+        data.min_block_value = 1;
         data.sequence_size_value = sequence_size.min(i32::MAX as u32) as i32;
         let max_block_value_ptr = (&data.max_block_value as *const i32).cast::<c_void>();
+        let min_block_value_ptr = (&data.min_block_value as *const i32).cast::<c_void>();
         let sequence_size_value_ptr = (&data.sequence_size_value as *const i32).cast::<c_void>();
         data.options[0] = Lv2OptionsOption {
+            context: LV2_OPTIONS_INSTANCE,
+            subject: 0,
+            key: min_block_length,
+            size: std::mem::size_of::<i32>() as u32,
+            type_: atom_int,
+            value: min_block_value_ptr,
+        };
+        data.options[1] = Lv2OptionsOption {
             context: LV2_OPTIONS_INSTANCE,
             subject: 0,
             key: max_block_length,
@@ -477,7 +492,7 @@ impl HostFeatures {
             type_: atom_int,
             value: max_block_value_ptr,
         };
-        data.options[1] = Lv2OptionsOption {
+        data.options[2] = Lv2OptionsOption {
             context: LV2_OPTIONS_INSTANCE,
             subject: 0,
             key: sequence_size_key,
@@ -592,9 +607,28 @@ mod tests {
     }
 
     #[test]
-    fn options_feature_reports_max_block_length() -> HostResult<()> {
+    fn options_feature_reports_min_block_length() -> HostResult<()> {
         let features = HostFeatures::new(1024, 64 * 1024)?;
         let option = &features.data.options[0];
+        assert_eq!(option.context, LV2_OPTIONS_INSTANCE);
+        assert_eq!(option.subject, 0);
+        assert_eq!(option.size, std::mem::size_of::<i32>() as u32);
+        assert_eq!(
+            option.key,
+            features
+                .data
+                .store
+                .map(uri::LV2_BUF_SIZE_MIN_BLOCK_LENGTH)?
+        );
+        assert_eq!(option.type_, features.data.store.map(uri::LV2_ATOM_INT)?);
+        assert_eq!(unsafe { *(option.value as *const i32) }, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn options_feature_reports_max_block_length() -> HostResult<()> {
+        let features = HostFeatures::new(1024, 64 * 1024)?;
+        let option = &features.data.options[1];
         assert_eq!(option.context, LV2_OPTIONS_INSTANCE);
         assert_eq!(option.subject, 0);
         assert_eq!(option.size, std::mem::size_of::<i32>() as u32);
@@ -613,7 +647,7 @@ mod tests {
     #[test]
     fn options_feature_reports_sequence_size() -> HostResult<()> {
         let features = HostFeatures::new(1024, 64 * 1024)?;
-        let option = &features.data.options[1];
+        let option = &features.data.options[2];
         assert_eq!(option.context, LV2_OPTIONS_INSTANCE);
         assert_eq!(option.subject, 0);
         assert_eq!(option.size, std::mem::size_of::<i32>() as u32);
@@ -624,8 +658,8 @@ mod tests {
         assert_eq!(option.type_, features.data.store.map(uri::LV2_ATOM_INT)?);
         assert_eq!(unsafe { *(option.value as *const i32) }, 64 * 1024);
 
-        // The third entry continues to terminate the option array.
-        let terminator = &features.data.options[2];
+        // The fourth entry continues to terminate the option array.
+        let terminator = &features.data.options[3];
         assert_eq!(terminator.key, 0);
         assert!(terminator.value.is_null());
         Ok(())

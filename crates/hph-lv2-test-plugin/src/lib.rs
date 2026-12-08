@@ -39,6 +39,7 @@ const FREE_PATH_URI: &[u8] = b"http://lv2plug.in/ns/ext/state#freePath\0";
 const OPTIONS_URI: &[u8] = b"http://lv2plug.in/ns/ext/options#options\0";
 const BOUNDED_BLOCK_LENGTH_URI: &[u8] = b"http://lv2plug.in/ns/ext/buf-size#boundedBlockLength\0";
 const MAX_BLOCK_LENGTH_URI: &[u8] = b"http://lv2plug.in/ns/ext/buf-size#maxBlockLength\0";
+const MIN_BLOCK_LENGTH_URI: &[u8] = b"http://lv2plug.in/ns/ext/buf-size#minBlockLength\0";
 const SEQUENCE_SIZE_URI: &[u8] = b"http://lv2plug.in/ns/ext/buf-size#sequenceSize\0";
 const GAIN_KEY_URI: &[u8] = b"http://hph.example.org/lv2/state#gain\0";
 const GAIN_FILE_KEY_URI: &[u8] = b"http://hph.example.org/lv2/state#gainFile\0";
@@ -517,6 +518,15 @@ unsafe fn host_max_block_frames(features: *const *const Lv2Feature) -> Option<u3
     (frames > 0).then_some(frames as u32)
 }
 
+/// Read `bufs:minBlockLength` from the host's `opts:options` feature.
+///
+/// # Safety
+/// `features` must be a valid null-terminated array of `LV2_Feature` pointers.
+unsafe fn host_min_block_frames(features: *const *const Lv2Feature) -> Option<u32> {
+    let frames = host_option_int(features, MIN_BLOCK_LENGTH_URI)?;
+    (frames > 0).then_some(frames as u32)
+}
+
 /// Read `bufs:sequenceSize`, the host's maximum atom/event buffer size.
 ///
 /// # Safety
@@ -562,6 +572,7 @@ unsafe fn features_are_valid(features: *const *const Lv2Feature) -> bool {
     }
     CStr::from_ptr(mapped).to_bytes() == expected_uri(PROBE_URI)
         && host_max_block_frames(features).is_some()
+        && host_min_block_frames(features).is_some()
         && host_sequence_size(features).is_some()
 }
 

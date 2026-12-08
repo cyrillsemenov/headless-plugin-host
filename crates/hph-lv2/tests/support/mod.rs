@@ -185,6 +185,7 @@ pub fn temp_bundle(
              \x20   doap:name \"Phase 3 Live Instance Test\" ;\n\
              \x20   lv2:requiredFeature {required_features} ;\n\
              \x20   opts:supportedOption bufs:maxBlockLength ;\n\
+             \x20   opts:supportedOption bufs:minBlockLength ;\n\
              \x20   opts:supportedOption bufs:sequenceSize ;\n\
              \x20   lv2:extensionData state:interface ;\n\
              \x20   pg:mainInput <http://hph.example.org/lv2/step1#inputGroup> ;\n\
