@@ -25,6 +25,11 @@ const EVENT_HEADER_BYTES: usize = size_of::<Lv2AtomEvent>();
 const EVENT_ALIGNMENT: usize = 8;
 /// `ProcessEvent::Midi1` carries at most one 3-byte MIDI 1.0 message.
 const MAX_MIDI_BYTES: usize = 3;
+/// `LV2_Atom_Sequence_Body::unit` value for audio-frame timestamps.
+///
+/// `LV2_Descriptor::run()` defines audio frames as the default time unit, and
+/// the LV2 atom spec allows a unit of `0` for that default.
+const FRAME_TIME_UNIT: u32 = 0;
 
 /// Encode MIDI events addressed to `midi_port` as an `atom:Sequence`.
 ///
@@ -49,7 +54,7 @@ pub(crate) fn write_sequence(
 
     put_u32(buffer, 0, 0);
     put_u32(buffer, 4, sequence_type);
-    put_u32(buffer, 8, 0);
+    put_u32(buffer, 8, FRAME_TIME_UNIT);
     put_u32(buffer, 12, 0);
 
     let max_offset = frames.saturating_sub(1);
@@ -122,7 +127,7 @@ pub(crate) fn write_sequence_window(
 
     put_u32(buffer, 0, 0);
     put_u32(buffer, 4, sequence_type);
-    put_u32(buffer, 8, 0);
+    put_u32(buffer, 8, FRAME_TIME_UNIT);
     put_u32(buffer, 12, 0);
 
     let window_end = base_offset.saturating_add(frames);
@@ -234,6 +239,15 @@ pub(crate) fn read_sequence_window(
         return Err(HostError::ProcessError(
             "LV2 atom sequence extends past the buffer".into(),
         ));
+    }
+
+    let unit = read_u32(data, 8).ok_or_else(|| {
+        HostError::ProcessError("LV2 atom sequence is missing its time unit".into())
+    })?;
+    if unit != FRAME_TIME_UNIT {
+        return Err(HostError::Unsupported(format!(
+            "LV2 atom sequence uses unsupported time unit URID {unit}; only audio frames (unit 0) are supported"
+        )));
     }
 
     let mut pos = SEQUENCE_HEADER_BYTES;
@@ -735,6 +749,28 @@ mod tests {
         assert!(read_sequence(&huge_body[..len], SEQUENCE_TYPE, MIDI_TYPE, 0, &mut out).is_err());
 
         assert!(read_sequence(&buffer[..len - 1], SEQUENCE_TYPE, MIDI_TYPE, 0, &mut out).is_err());
+    }
+
+    #[test]
+    fn rejects_non_frame_sequence_time_unit() {
+        let mut buffer = [0; 64];
+        let len = write_sequence(
+            &mut buffer,
+            SEQUENCE_TYPE,
+            MIDI_TYPE,
+            0,
+            64,
+            &[note_on(0, 0, 0, 60, 1.0)],
+        )
+        .unwrap();
+
+        let mut bad_unit = buffer;
+        put_u32(&mut bad_unit, 8, 99);
+        let mut out = Vec::new();
+        let err = read_sequence(&bad_unit[..len], SEQUENCE_TYPE, MIDI_TYPE, 0, &mut out)
+            .expect_err("non-frame time unit should be rejected");
+        assert!(matches!(err, HostError::Unsupported(_)));
+        assert!(out.is_empty());
     }
 
     #[test]
