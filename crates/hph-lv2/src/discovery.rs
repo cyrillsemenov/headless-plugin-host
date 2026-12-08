@@ -50,6 +50,12 @@ pub(crate) struct DiscoveredPort {
     pub atom_buffer_types: Vec<String>,
     /// `atom:supports` event/object types declared by the port.
     pub atom_supports: Vec<String>,
+    /// `rsz:minimumSize` in bytes, when the plugin declares a minimum buffer
+    /// size for this port.
+    pub minimum_size: Option<u64>,
+    /// `rsz:asLargeAs` port symbol, when this port must be at least as large as
+    /// another port's buffer.
+    pub as_large_as: Option<String>,
     pub group: Option<DiscoveredPortGroup>,
     pub default: Option<f64>,
     pub min: Option<f64>,
@@ -425,6 +431,7 @@ pub(crate) trait LilvDiscovery {
         plugin_uri: &str,
         sample_rate: f64,
         max_block_frames: u32,
+        sequence_size: u32,
     ) -> HostResult<InstantiatedPlugin>;
 }
 
@@ -467,6 +474,7 @@ impl LilvDiscovery for UnsupportedDiscovery {
         _plugin_uri: &str,
         _sample_rate: f64,
         _max_block_frames: u32,
+        _sequence_size: u32,
     ) -> HostResult<InstantiatedPlugin> {
         Err(HostError::Unsupported(
             "LV2 instantiation requires lilv; build with `--features hph-cli/lv2` and install lilv via vcpkg (Windows) or your system package manager (Linux/macOS)".into(),
@@ -541,6 +549,8 @@ mod tests {
             is_atom: false,
             atom_buffer_types: Vec::new(),
             atom_supports: Vec::new(),
+            minimum_size: None,
+            as_large_as: None,
             group: None,
             default: None,
             min: None,
@@ -700,6 +710,7 @@ mod tests {
                     "http://example.org/plugin",
                     48_000.0,
                     512,
+                    32 * 1024,
                 )
                 .unwrap_err();
             assert!(matches!(err, HostError::Unsupported(_)));

@@ -39,6 +39,7 @@ const FREE_PATH_URI: &[u8] = b"http://lv2plug.in/ns/ext/state#freePath\0";
 const OPTIONS_URI: &[u8] = b"http://lv2plug.in/ns/ext/options#options\0";
 const BOUNDED_BLOCK_LENGTH_URI: &[u8] = b"http://lv2plug.in/ns/ext/buf-size#boundedBlockLength\0";
 const MAX_BLOCK_LENGTH_URI: &[u8] = b"http://lv2plug.in/ns/ext/buf-size#maxBlockLength\0";
+const SEQUENCE_SIZE_URI: &[u8] = b"http://lv2plug.in/ns/ext/buf-size#sequenceSize\0";
 const GAIN_KEY_URI: &[u8] = b"http://hph.example.org/lv2/state#gain\0";
 const GAIN_FILE_KEY_URI: &[u8] = b"http://hph.example.org/lv2/state#gainFile\0";
 const ATOM_FLOAT_URI: &[u8] = b"http://lv2plug.in/ns/ext/atom#Float\0";
@@ -48,8 +49,6 @@ const GAIN_FILE_NAME: &[u8] = b"gain.txt\0";
 const STATE_FLAGS: u32 = LV2_STATE_IS_POD | LV2_STATE_IS_PORTABLE;
 const DEFAULT_GAIN: f32 = 0.5;
 const LATENCY_FRAMES: f32 = 64.0;
-/// Matches the host's per-port atom sequence buffer size.
-const ATOM_BUFFER_BYTES: usize = 32 * 1024;
 const ATOM_HEADER_BYTES: usize = size_of::<Lv2Atom>();
 const SEQUENCE_HEADER_BYTES: usize = size_of::<Lv2AtomSequence>();
 
@@ -69,6 +68,9 @@ struct PluginState {
     midi_in: *mut u8,
     midi_out: *mut u8,
     max_block_frames: u32,
+    /// Host-advertised `bufs:sequenceSize`; the maximum atom/event buffer size
+    /// the host allocated for this instance.
+    sequence_size: usize,
     activated: bool,
     saved_gain: Option<f32>,
     bundle_path: Option<std::path::PathBuf>,
@@ -80,9 +82,9 @@ struct PluginState {
 /// the complete atom preserves event timestamps, payload types, and alignment.
 ///
 /// # Safety
-/// `input` and `output` must each point to at least `ATOM_BUFFER_BYTES` readable
-/// and writable bytes respectively, and the buffers must not overlap.
-unsafe fn echo_atom_sequence(input: *const u8, output: *mut u8) {
+/// `input` and `output` must each point to at least `max_bytes` readable and
+/// writable bytes respectively, and the buffers must not overlap.
+unsafe fn echo_atom_sequence(input: *const u8, output: *mut u8, max_bytes: usize) {
     if input.is_null() || output.is_null() || input == output {
         return;
     }
@@ -91,7 +93,7 @@ unsafe fn echo_atom_sequence(input: *const u8, output: *mut u8) {
     let Some(total) = atom_size.checked_add(ATOM_HEADER_BYTES) else {
         return;
     };
-    if !(SEQUENCE_HEADER_BYTES..=ATOM_BUFFER_BYTES).contains(&total) {
+    if !(SEQUENCE_HEADER_BYTES..=max_bytes).contains(&total) {
         return;
     }
 
@@ -469,21 +471,21 @@ unsafe extern "C" fn state_restore(
     Lv2StateStatus::Success
 }
 
-/// Read `bufs:maxBlockLength` from the host's `opts:options` feature.
+/// Read an `atom:Int` instance option from the host's `opts:options` feature.
 ///
 /// The option array is zero-terminated. The host must also advertise
-/// `bufs:boundedBlockLength`, since the reported maximum is only meaningful
-/// when the plugin can rely on it.
+/// `bufs:boundedBlockLength`, since the reported limits are only meaningful
+/// when the plugin can rely on them.
 ///
 /// # Safety
 /// `features` must be a valid null-terminated array of `LV2_Feature` pointers.
-unsafe fn host_max_block_frames(features: *const *const Lv2Feature) -> Option<u32> {
+unsafe fn host_option_int(features: *const *const Lv2Feature, key_uri: &[u8]) -> Option<i32> {
     feature_data(features, BOUNDED_BLOCK_LENGTH_URI)?;
     let options = feature_data(features, OPTIONS_URI)?;
     if options.is_null() {
         return None;
     }
-    let key = map_uri(features, MAX_BLOCK_LENGTH_URI)?;
+    let key = map_uri(features, key_uri)?;
     let atom_int = map_uri(features, ATOM_INT_URI)?;
 
     let mut cursor = options as *const Lv2OptionsOption;
@@ -499,12 +501,29 @@ unsafe fn host_max_block_frames(features: *const *const Lv2Feature) -> Option<u3
             && option.type_ == atom_int
             && !option.value.is_null()
         {
-            let frames = *(option.value as *const i32);
-            return (frames > 0).then_some(frames as u32);
+            return Some(*(option.value as *const i32));
         }
         cursor = cursor.add(1);
     }
     None
+}
+
+/// Read `bufs:maxBlockLength` from the host's `opts:options` feature.
+///
+/// # Safety
+/// `features` must be a valid null-terminated array of `LV2_Feature` pointers.
+unsafe fn host_max_block_frames(features: *const *const Lv2Feature) -> Option<u32> {
+    let frames = host_option_int(features, MAX_BLOCK_LENGTH_URI)?;
+    (frames > 0).then_some(frames as u32)
+}
+
+/// Read `bufs:sequenceSize`, the host's maximum atom/event buffer size.
+///
+/// # Safety
+/// `features` must be a valid null-terminated array of `LV2_Feature` pointers.
+unsafe fn host_sequence_size(features: *const *const Lv2Feature) -> Option<usize> {
+    let size = host_option_int(features, SEQUENCE_SIZE_URI)?;
+    (size > 0).then_some(size as usize)
 }
 
 /// Verify the host feature array and URID ABI before accepting instantiation.
@@ -543,6 +562,7 @@ unsafe fn features_are_valid(features: *const *const Lv2Feature) -> bool {
     }
     CStr::from_ptr(mapped).to_bytes() == expected_uri(PROBE_URI)
         && host_max_block_frames(features).is_some()
+        && host_sequence_size(features).is_some()
 }
 
 /// # Safety
@@ -558,6 +578,9 @@ unsafe extern "C" fn instantiate(
         return std::ptr::null_mut();
     }
     let Some(max_block_frames) = host_max_block_frames(features) else {
+        return std::ptr::null_mut();
+    };
+    let Some(sequence_size) = host_sequence_size(features) else {
         return std::ptr::null_mut();
     };
     let bundle_path = if bundle_path.is_null() {
@@ -583,6 +606,7 @@ unsafe extern "C" fn instantiate(
         midi_in: std::ptr::null_mut(),
         midi_out: std::ptr::null_mut(),
         max_block_frames,
+        sequence_size,
         activated: false,
         saved_gain: None,
         bundle_path,
@@ -674,7 +698,8 @@ unsafe fn apply_gain_channel(input: *const f32, output: *mut f32, frames: usize,
 /// if the non-sequence chunk atom port is connected and `0.0` otherwise. When
 /// the `patchConnected` control port is connected, `1.0` is written if the
 /// non-MIDI `atom:Sequence` patch port is connected and `0.0` otherwise.
-/// Connected atom ports must use buffers of at least `ATOM_BUFFER_BYTES` bytes.
+/// Connected atom ports must use buffers of at least the host-advertised
+/// `bufs:sequenceSize` bytes.
 unsafe extern "C" fn run(handle: Lv2Handle, sample_count: u32) {
     if handle.is_null() {
         return;
@@ -703,7 +728,7 @@ unsafe extern "C" fn run(handle: Lv2Handle, sample_count: u32) {
     let frames = sample_count as usize;
     apply_gain_channel(state.input, state.output, frames, gain);
     apply_gain_channel(state.input_right, state.output_right, frames, gain);
-    echo_atom_sequence(state.midi_in, state.midi_out);
+    echo_atom_sequence(state.midi_in, state.midi_out, state.sequence_size);
 }
 
 /// # Safety

@@ -24,8 +24,17 @@ impl LilvDiscovery for LilvSystemDiscovery {
         plugin_uri: &str,
         sample_rate: f64,
         max_block_frames: u32,
+        sequence_size: u32,
     ) -> HostResult<InstantiatedPlugin> {
-        unsafe { instantiate_impl(bundle_dir, plugin_uri, sample_rate, max_block_frames) }
+        unsafe {
+            instantiate_impl(
+                bundle_dir,
+                plugin_uri,
+                sample_rate,
+                max_block_frames,
+                sequence_size,
+            )
+        }
     }
 }
 
@@ -294,6 +303,7 @@ unsafe fn instantiate_impl(
     plugin_uri: &str,
     sample_rate: f64,
     max_block_frames: u32,
+    sequence_size: u32,
 ) -> HostResult<InstantiatedPlugin> {
     let (world, _bundle_uri_node, bundle_uri) = open_bundle(bundle_dir)?;
     let plugins = lilv_world_get_all_plugins(world.0);
@@ -318,7 +328,7 @@ unsafe fn instantiate_impl(
         )));
     }
 
-    let features = HostFeatures::new(max_block_frames)?;
+    let features = HostFeatures::new(max_block_frames, sequence_size)?;
     let feature_array = features.as_feature_array();
     let instance = lilv_plugin_instantiate(plugin, sample_rate, feature_array.as_ptr());
     if instance.is_null() {
@@ -404,6 +414,8 @@ unsafe fn describe_port(
     let buffer_type = uri_node(world, uri::LV2_ATOM_BUFFER_TYPE)?;
     let supports = uri_node(world, uri::LV2_ATOM_SUPPORTS)?;
     let group_predicate = uri_node(world, uri::LV2_PORT_GROUP)?;
+    let minimum_size_predicate = uri_node(world, uri::LV2_RESIZE_PORT_MINIMUM_SIZE)?;
+    let as_large_as_predicate = uri_node(world, uri::LV2_RESIZE_PORT_AS_LARGE_AS)?;
 
     let is_atom = lilv_port_is_a(plugin, port, atom.as_ptr());
     let atom_buffer_types = if is_atom {
@@ -435,9 +447,95 @@ unsafe fn describe_port(
         is_atom,
         atom_buffer_types,
         atom_supports,
+        minimum_size: first_port_value_string(plugin, port, &minimum_size_predicate)
+            .and_then(|value| value.trim().parse::<u64>().ok()),
+        as_large_as: first_port_value_string(plugin, port, &as_large_as_predicate)
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty()),
         group: port_group(world, plugin, port, &group_predicate),
         default: range_value(OwnedNode::from_raw(def_ptr)),
         min: range_value(OwnedNode::from_raw(min_ptr)),
         max: range_value(OwnedNode::from_raw(max_ptr)),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    fn temp_bundle_dir(name: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!(
+            "hph-lv2-discovery-{name}-{}.lv2",
+            std::process::id()
+        ))
+    }
+
+    #[test]
+    fn discovery_reads_resize_port_constraints() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = temp_bundle_dir("resize");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir)?;
+
+        fs::write(
+            dir.join("manifest.ttl"),
+            "@prefix lv2: <http://lv2plug.in/ns/lv2core#> .\n\
+             @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n\
+             \n\
+             <http://hph.example.org/lv2/resize#plugin>\n\
+             \x20   a lv2:Plugin ;\n\
+             \x20   rdfs:seeAlso <resize.ttl> .\n",
+        )?;
+        fs::write(
+            dir.join("resize.ttl"),
+            "@prefix lv2: <http://lv2plug.in/ns/lv2core#> .\n\
+             @prefix doap: <http://usefulinc.com/ns/doap#> .\n\
+             @prefix atom: <http://lv2plug.in/ns/ext/atom#> .\n\
+             @prefix midi: <http://lv2plug.in/ns/ext/midi#> .\n\
+             @prefix rsz: <http://lv2plug.in/ns/ext/resize-port#> .\n\
+             \n\
+             <http://hph.example.org/lv2/resize#plugin>\n\
+             \x20   a lv2:Plugin ;\n\
+             \x20   doap:name \"Resize Discovery Test\" ;\n\
+             \x20   lv2:minorVersion 1 ;\n\
+             \x20   lv2:microVersion 0 ;\n\
+             \x20   lv2:port [\n\
+             \x20       a lv2:InputPort , atom:AtomPort ;\n\
+             \x20       lv2:index 0 ;\n\
+             \x20       lv2:symbol \"midiIn\" ;\n\
+             \x20       lv2:name \"MIDI In\" ;\n\
+             \x20       atom:bufferType atom:Sequence ;\n\
+             \x20       atom:supports midi:MidiEvent ;\n\
+             \x20       rsz:minimumSize 65536\n\
+             \x20   ] , [\n\
+             \x20       a lv2:OutputPort , atom:AtomPort ;\n\
+             \x20       lv2:index 1 ;\n\
+             \x20       lv2:symbol \"midiOut\" ;\n\
+             \x20       lv2:name \"MIDI Out\" ;\n\
+             \x20       atom:bufferType atom:Sequence ;\n\
+             \x20       atom:supports midi:MidiEvent ;\n\
+             \x20       rsz:asLargeAs \"midiIn\"\n\
+             \x20   ] .\n",
+        )?;
+
+        let bundle = unsafe { load_bundle_impl(&dir) };
+        let _ = fs::remove_dir_all(&dir);
+        let bundle = bundle?;
+        assert_eq!(bundle.plugins.len(), 1);
+        let ports = &bundle.plugins[0].ports;
+        let input = ports
+            .iter()
+            .find(|port| port.symbol == "midiIn")
+            .ok_or("midiIn port missing")?;
+        assert_eq!(input.minimum_size, Some(65536));
+        assert_eq!(input.as_large_as, None);
+
+        let output = ports
+            .iter()
+            .find(|port| port.symbol == "midiOut")
+            .ok_or("midiOut port missing")?;
+        assert_eq!(output.minimum_size, None);
+        assert_eq!(output.as_large_as.as_deref(), Some("midiIn"));
+        Ok(())
+    }
 }

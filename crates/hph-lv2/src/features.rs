@@ -313,7 +313,8 @@ struct FeatureData {
     bounded_block_length_uri: CString,
     options_uri: CString,
     max_block_value: i32,
-    options: [Lv2OptionsOption; 2],
+    sequence_size_value: i32,
+    options: [Lv2OptionsOption; 3],
     map: Lv2UridMap,
     unmap: Lv2UridUnmap,
     state_map_path: Lv2StateMapPath,
@@ -336,7 +337,7 @@ pub(crate) struct HostFeatures {
 }
 
 impl HostFeatures {
-    pub(crate) fn new(max_block_frames: u32) -> HostResult<Self> {
+    pub(crate) fn new(max_block_frames: u32, sequence_size: u32) -> HostResult<Self> {
         let map_uri = CString::new(uri::LV2_URID_MAP)
             .map_err(|e| HostError::InitError(format!("Invalid URID map URI: {e}")))?;
         let unmap_uri = CString::new(uri::LV2_URID_UNMAP)
@@ -361,7 +362,8 @@ impl HostFeatures {
             bounded_block_length_uri,
             options_uri,
             max_block_value: 0,
-            options: [Lv2OptionsOption::default(); 2],
+            sequence_size_value: 0,
+            options: [Lv2OptionsOption::default(); 3],
             map: Lv2UridMap {
                 handle: std::ptr::null_mut(),
                 map: Some(map_uri_cb),
@@ -462,8 +464,11 @@ impl HostFeatures {
 
         let atom_int = data.store.map(uri::LV2_ATOM_INT)?;
         let max_block_length = data.store.map(uri::LV2_BUF_SIZE_MAX_BLOCK_LENGTH)?;
+        let sequence_size_key = data.store.map(uri::LV2_BUF_SIZE_SEQUENCE_SIZE)?;
         data.max_block_value = max_block_frames.min(i32::MAX as u32) as i32;
+        data.sequence_size_value = sequence_size.min(i32::MAX as u32) as i32;
         let max_block_value_ptr = (&data.max_block_value as *const i32).cast::<c_void>();
+        let sequence_size_value_ptr = (&data.sequence_size_value as *const i32).cast::<c_void>();
         data.options[0] = Lv2OptionsOption {
             context: LV2_OPTIONS_INSTANCE,
             subject: 0,
@@ -471,6 +476,14 @@ impl HostFeatures {
             size: std::mem::size_of::<i32>() as u32,
             type_: atom_int,
             value: max_block_value_ptr,
+        };
+        data.options[1] = Lv2OptionsOption {
+            context: LV2_OPTIONS_INSTANCE,
+            subject: 0,
+            key: sequence_size_key,
+            size: std::mem::size_of::<i32>() as u32,
+            type_: atom_int,
+            value: sequence_size_value_ptr,
         };
         let options_ptr = data.options.as_ptr() as *mut c_void;
         let options_uri_ptr = data.options_uri.as_ptr();
@@ -540,7 +553,7 @@ mod tests {
 
     #[test]
     fn urid_map_and_unmap_round_trip() -> HostResult<()> {
-        let features = HostFeatures::new(512)?;
+        let features = HostFeatures::new(512, 32 * 1024)?;
         let map = features
             .data
             .map
@@ -568,7 +581,7 @@ mod tests {
 
     #[test]
     fn feature_array_is_null_terminated() -> HostResult<()> {
-        let features = HostFeatures::new(512)?;
+        let features = HostFeatures::new(512, 32 * 1024)?;
         let array = features.as_feature_array();
         assert_eq!(array.len(), 8);
         for feature in &array[..7] {
@@ -580,7 +593,7 @@ mod tests {
 
     #[test]
     fn options_feature_reports_max_block_length() -> HostResult<()> {
-        let features = HostFeatures::new(1024)?;
+        let features = HostFeatures::new(1024, 64 * 1024)?;
         let option = &features.data.options[0];
         assert_eq!(option.context, LV2_OPTIONS_INSTANCE);
         assert_eq!(option.subject, 0);
@@ -598,8 +611,29 @@ mod tests {
     }
 
     #[test]
+    fn options_feature_reports_sequence_size() -> HostResult<()> {
+        let features = HostFeatures::new(1024, 64 * 1024)?;
+        let option = &features.data.options[1];
+        assert_eq!(option.context, LV2_OPTIONS_INSTANCE);
+        assert_eq!(option.subject, 0);
+        assert_eq!(option.size, std::mem::size_of::<i32>() as u32);
+        assert_eq!(
+            option.key,
+            features.data.store.map(uri::LV2_BUF_SIZE_SEQUENCE_SIZE)?
+        );
+        assert_eq!(option.type_, features.data.store.map(uri::LV2_ATOM_INT)?);
+        assert_eq!(unsafe { *(option.value as *const i32) }, 64 * 1024);
+
+        // The third entry continues to terminate the option array.
+        let terminator = &features.data.options[2];
+        assert_eq!(terminator.key, 0);
+        assert!(terminator.value.is_null());
+        Ok(())
+    }
+
+    #[test]
     fn feature_array_includes_options_and_bounded_block_length() -> HostResult<()> {
-        let features = HostFeatures::new(512)?;
+        let features = HostFeatures::new(512, 32 * 1024)?;
         let array = features.as_feature_array();
         let uris: Vec<&str> = array[..7]
             .iter()
@@ -612,7 +646,7 @@ mod tests {
 
     #[test]
     fn state_map_path_round_trips_absolute_paths_outside_namespace() -> HostResult<()> {
-        let features = HostFeatures::new(512)?;
+        let features = HostFeatures::new(512, 32 * 1024)?;
         let map_handle = features.data.state_map_path.handle;
         let abstract_path = features
             .data
@@ -651,7 +685,7 @@ mod tests {
 
     #[test]
     fn state_map_path_makes_namespace_paths_relative() -> HostResult<()> {
-        let features = HostFeatures::new(512)?;
+        let features = HostFeatures::new(512, 32 * 1024)?;
         let map_handle = features.data.state_map_path.handle;
         let abstract_path = features
             .data
@@ -713,7 +747,7 @@ mod tests {
 
     #[test]
     fn state_map_absolute_path_rejects_escaping_relative_paths() -> HostResult<()> {
-        let features = HostFeatures::new(512)?;
+        let features = HostFeatures::new(512, 32 * 1024)?;
         let map_handle = features.data.state_map_path.handle;
         let absolute_path = features
             .data
@@ -731,7 +765,7 @@ mod tests {
 
     #[test]
     fn state_make_path_creates_namespace_and_cleans_up() -> HostResult<()> {
-        let features = HostFeatures::new(512)?;
+        let features = HostFeatures::new(512, 32 * 1024)?;
         let make_handle = features.data.state_make_path.handle;
         let make_path = features
             .data
@@ -772,7 +806,7 @@ mod tests {
 
     #[test]
     fn state_make_path_rejects_paths_outside_namespace() -> HostResult<()> {
-        let features = HostFeatures::new(512)?;
+        let features = HostFeatures::new(512, 32 * 1024)?;
         let make_handle = features.data.state_make_path.handle;
         let make_path = features
             .data

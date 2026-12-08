@@ -15,9 +15,14 @@ use hph_core::{
 use std::ffi::c_void;
 use std::path::PathBuf;
 
-/// Size of the per-port atom sequence buffers. Event payloads that exceed the
-/// buffer are reported as processing errors rather than truncated.
+/// Default size of the per-port atom sequence buffers. Event payloads that
+/// exceed the buffer are reported as processing errors rather than truncated.
+/// Ports may require a larger buffer via `rsz:minimumSize`.
 const ATOM_BUFFER_BYTES: usize = 32 * 1024;
+
+/// Largest atom buffer hph allocates for a port. A declared `rsz:minimumSize`
+/// above this limit is rejected instead of attempting an unbounded allocation.
+const MAX_ATOM_BUFFER_BYTES: usize = 64 * 1024 * 1024;
 
 /// Scratch storage for one atom port.
 ///
@@ -63,20 +68,80 @@ struct AtomPortBinding {
     index: u32,
     is_sequence: bool,
     accepts_midi: bool,
+    /// Buffer size required by the port, including `rsz:minimumSize` and
+    /// `rsz:asLargeAs` constraints.
+    buffer_bytes: u64,
+}
+
+impl AtomPortBinding {
+    /// Byte length to allocate for this port.
+    ///
+    /// `rsz:minimumSize` and `rsz:asLargeAs` are plugin metadata, so an
+    /// unreasonable request is reported instead of attempting to allocate it.
+    fn byte_len(&self) -> HostResult<usize> {
+        let requested = usize::try_from(self.buffer_bytes).unwrap_or(usize::MAX);
+        if requested > MAX_ATOM_BUFFER_BYTES {
+            Err(HostError::Unsupported(format!(
+                "LV2 atom port {} requires a buffer of at least {requested} bytes, which exceeds the host limit of {MAX_ATOM_BUFFER_BYTES} bytes",
+                self.index
+            )))
+        } else {
+            Ok(requested)
+        }
+    }
 }
 
 /// Atom ports hph can host. Every atom port gets a valid, connected buffer so
 /// plugins never see a dangling port pointer; only `atom:Sequence` ports are
 /// initialized as sequences, and only ports that declare `midi:MidiEvent` are
 /// written with or decoded for MIDI.
+///
+/// Buffer sizes start at [`ATOM_BUFFER_BYTES`], grow to satisfy
+/// `rsz:minimumSize`, and then resolve `rsz:asLargeAs` references between atom
+/// ports (including chains) until no port needs to grow.
 fn atom_port_bindings(ports: &[DiscoveredPort]) -> (Vec<AtomPortBinding>, Vec<AtomPortBinding>) {
+    let atom_ports: Vec<&DiscoveredPort> = ports.iter().filter(|port| port.is_atom).collect();
+    let mut sizes: Vec<u64> = atom_ports
+        .iter()
+        .map(|port| port.minimum_size.unwrap_or(0).max(ATOM_BUFFER_BYTES as u64))
+        .collect();
+
+    let by_symbol: std::collections::HashMap<&str, usize> = atom_ports
+        .iter()
+        .enumerate()
+        .map(|(slot, port)| (port.symbol.as_str(), slot))
+        .collect();
+
+    // Resolve asLargeAs references to a fixed point. A cycle converges in at
+    // most one pass because every member ends up with the largest member's
+    // size; longer chains need one pass per link.
+    for _ in 0..atom_ports.len() {
+        let mut changed = false;
+        for (slot, port) in atom_ports.iter().enumerate() {
+            let Some(symbol) = port.as_large_as.as_deref() else {
+                continue;
+            };
+            let Some(&target) = by_symbol.get(symbol) else {
+                continue;
+            };
+            if sizes[target] > sizes[slot] {
+                sizes[slot] = sizes[target];
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+
     let mut inputs = Vec::new();
     let mut outputs = Vec::new();
-    for port in ports.iter().filter(|port| port.is_atom) {
+    for (slot, port) in atom_ports.into_iter().enumerate() {
         let binding = AtomPortBinding {
             index: port.index,
             is_sequence: port.is_sequence(),
             accepts_midi: port.is_midi_sequence(),
+            buffer_bytes: sizes[slot],
         };
         if port.is_input {
             inputs.push(binding);
@@ -640,6 +705,26 @@ impl PluginInstance for Lv2PluginInstance {
             )));
         }
 
+        // Size atom buffers from port metadata before instantiation so the
+        // `bufs:sequenceSize` option describes the buffers the plugin will
+        // actually receive. Validate every request before allocating anything.
+        let atom_input_lengths = self
+            .atom_inputs
+            .iter()
+            .map(AtomPortBinding::byte_len)
+            .collect::<HostResult<Vec<_>>>()?;
+        let atom_output_lengths = self
+            .atom_outputs
+            .iter()
+            .map(AtomPortBinding::byte_len)
+            .collect::<HostResult<Vec<_>>>()?;
+        let sequence_size = atom_input_lengths
+            .iter()
+            .chain(atom_output_lengths.iter())
+            .copied()
+            .max()
+            .unwrap_or(ATOM_BUFFER_BYTES);
+
         // The plugin's boundedBlockLength guarantee is tied to the block size
         // advertised at instantiation, so grow the live instance when a larger
         // block is requested later.
@@ -656,6 +741,7 @@ impl PluginInstance for Lv2PluginInstance {
                 &self.plugin.uri,
                 sample_rate,
                 requested_max as u32,
+                sequence_size as u32,
             )?);
             self.sample_rate = sample_rate;
             self.instantiated_max_frames = requested_max;
@@ -680,15 +766,13 @@ impl PluginInstance for Lv2PluginInstance {
         self.cv_buffers = vec![vec![0.0f32; self.max_frames]; self.cv_ports.len()];
         self.atom_sequence_urid = sequence_urid;
         self.midi_event_urid = midi_event_urid;
-        self.atom_input_buffers = self
-            .atom_inputs
-            .iter()
-            .map(|_| AtomBuffer::new(ATOM_BUFFER_BYTES))
+        self.atom_input_buffers = atom_input_lengths
+            .into_iter()
+            .map(AtomBuffer::new)
             .collect();
-        self.atom_output_buffers = self
-            .atom_outputs
-            .iter()
-            .map(|_| AtomBuffer::new(ATOM_BUFFER_BYTES))
+        self.atom_output_buffers = atom_output_lengths
+            .into_iter()
+            .map(AtomBuffer::new)
             .collect();
         self.silence = vec![0.0f32; self.max_frames];
 
@@ -947,6 +1031,8 @@ mod tests {
                 is_atom: false,
                 atom_buffer_types: Vec::new(),
                 atom_supports: Vec::new(),
+                minimum_size: None,
+                as_large_as: None,
                 group: None,
                 default: None,
                 min: None,
@@ -963,6 +1049,8 @@ mod tests {
                 is_atom: false,
                 atom_buffer_types: Vec::new(),
                 atom_supports: Vec::new(),
+                minimum_size: None,
+                as_large_as: None,
                 group: None,
                 default: None,
                 min: None,
@@ -979,6 +1067,8 @@ mod tests {
                 is_atom: false,
                 atom_buffer_types: Vec::new(),
                 atom_supports: Vec::new(),
+                minimum_size: None,
+                as_large_as: None,
                 group: None,
                 default: Some(0.25),
                 min: Some(0.0),
@@ -997,6 +1087,8 @@ mod tests {
                 is_atom: false,
                 atom_buffer_types: Vec::new(),
                 atom_supports: Vec::new(),
+                minimum_size: None,
+                as_large_as: None,
                 group: None,
                 default: None,
                 min: None,
@@ -1056,6 +1148,8 @@ mod tests {
             } else {
                 Vec::new()
             },
+            minimum_size: None,
+            as_large_as: None,
             group: None,
             default: None,
             min: None,
@@ -1092,6 +1186,60 @@ mod tests {
             port_index,
             data,
         }
+    }
+
+    fn sized_atom_port(
+        index: u32,
+        is_input: bool,
+        symbol: &str,
+        minimum_size: Option<u64>,
+        as_large_as: Option<&str>,
+    ) -> DiscoveredPort {
+        DiscoveredPort {
+            symbol: symbol.into(),
+            minimum_size,
+            as_large_as: as_large_as.map(str::to_owned),
+            ..atom_port(index, is_input, true)
+        }
+    }
+
+    #[test]
+    fn atom_buffers_honor_minimum_size_and_as_large_as() {
+        let ports = vec![
+            sized_atom_port(4, true, "midiIn", Some(64 * 1024), None),
+            sized_atom_port(5, false, "midiOut", None, Some("midiIn")),
+            sized_atom_port(6, false, "defaultOut", None, None),
+            // Referencing a later port exercises the fixed-point pass order.
+            sized_atom_port(7, true, "patchIn", None, Some("patchOut")),
+            sized_atom_port(8, false, "patchOut", Some(96 * 1024), None),
+        ];
+
+        let (inputs, outputs) = atom_port_bindings(&ports);
+        let input = inputs.iter().find(|port| port.index == 4).unwrap();
+        assert_eq!(input.byte_len().unwrap(), 64 * 1024);
+
+        let output = outputs.iter().find(|port| port.index == 5).unwrap();
+        assert_eq!(output.byte_len().unwrap(), 64 * 1024);
+
+        let default = outputs.iter().find(|port| port.index == 6).unwrap();
+        assert_eq!(default.byte_len().unwrap(), ATOM_BUFFER_BYTES);
+
+        let patch_in = inputs.iter().find(|port| port.index == 7).unwrap();
+        assert_eq!(patch_in.byte_len().unwrap(), 96 * 1024);
+    }
+
+    #[test]
+    fn atom_buffers_above_the_host_limit_are_rejected() {
+        let ports = vec![sized_atom_port(
+            4,
+            true,
+            "midiIn",
+            Some(MAX_ATOM_BUFFER_BYTES as u64 + 1),
+            None,
+        )];
+        let (inputs, _) = atom_port_bindings(&ports);
+        let error = inputs[0].byte_len().unwrap_err();
+        assert!(matches!(error, HostError::Unsupported(_)));
     }
 
     fn atom_instance() -> Lv2PluginInstance {
@@ -1146,6 +1294,8 @@ mod tests {
             is_atom: false,
             atom_buffer_types: Vec::new(),
             atom_supports: Vec::new(),
+            minimum_size: None,
+            as_large_as: None,
             group: None,
             default: None,
             min: None,
@@ -1337,16 +1487,19 @@ mod tests {
                     index: 3,
                     is_sequence: false,
                     accepts_midi: false,
+                    buffer_bytes: ATOM_BUFFER_BYTES as u64,
                 },
                 AtomPortBinding {
                     index: 7,
                     is_sequence: true,
                     accepts_midi: true,
+                    buffer_bytes: ATOM_BUFFER_BYTES as u64,
                 },
                 AtomPortBinding {
                     index: 9,
                     is_sequence: true,
                     accepts_midi: false,
+                    buffer_bytes: ATOM_BUFFER_BYTES as u64,
                 },
             ]
         );
@@ -1357,11 +1510,13 @@ mod tests {
                     index: 1,
                     is_sequence: false,
                     accepts_midi: false,
+                    buffer_bytes: ATOM_BUFFER_BYTES as u64,
                 },
                 AtomPortBinding {
                     index: 5,
                     is_sequence: true,
                     accepts_midi: true,
+                    buffer_bytes: ATOM_BUFFER_BYTES as u64,
                 },
             ]
         );

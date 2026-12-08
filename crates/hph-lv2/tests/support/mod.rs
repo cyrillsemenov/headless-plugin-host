@@ -169,6 +169,7 @@ pub fn temp_bundle(
              @prefix patch: <http://lv2plug.in/ns/ext/patch#> .\n\
              @prefix opts: <http://lv2plug.in/ns/ext/options#> .\n\
              @prefix bufs: <http://lv2plug.in/ns/ext/buf-size#> .\n\
+             @prefix rsz: <http://lv2plug.in/ns/ext/resize-port#> .\n\
              @prefix pg: <http://lv2plug.in/ns/ext/port-groups#> .\n\
              \n\
              <http://hph.example.org/lv2/step1#inputGroup>\n\
@@ -184,6 +185,7 @@ pub fn temp_bundle(
              \x20   doap:name \"Phase 3 Live Instance Test\" ;\n\
              \x20   lv2:requiredFeature {required_features} ;\n\
              \x20   opts:supportedOption bufs:maxBlockLength ;\n\
+             \x20   opts:supportedOption bufs:sequenceSize ;\n\
              \x20   lv2:extensionData state:interface ;\n\
              \x20   pg:mainInput <http://hph.example.org/lv2/step1#inputGroup> ;\n\
              \x20   pg:mainOutput <http://hph.example.org/lv2/step1#outputGroup> ;\n\
@@ -227,7 +229,8 @@ pub fn temp_bundle(
              \x20       lv2:symbol \"midiIn\" ;\n\
              \x20       lv2:name \"MIDI In\" ;\n\
              \x20       atom:bufferType atom:Sequence ;\n\
-             \x20       atom:supports midi:MidiEvent\n\
+             \x20       atom:supports midi:MidiEvent ;\n\
+             \x20       rsz:minimumSize 65536\n\
              \x20   ] ;\n\
              \x20   lv2:port [\n\
              \x20       a lv2:OutputPort , atom:AtomPort ;\n\
@@ -235,7 +238,8 @@ pub fn temp_bundle(
              \x20       lv2:symbol \"midiOut\" ;\n\
              \x20       lv2:name \"MIDI Out\" ;\n\
              \x20       atom:bufferType atom:Sequence ;\n\
-             \x20       atom:supports midi:MidiEvent\n\
+             \x20       atom:supports midi:MidiEvent ;\n\
+             \x20       rsz:asLargeAs \"midiIn\"\n\
              \x20   ] ;\n\
              \x20   lv2:port [\n\
              \x20       a lv2:InputPort , lv2:AudioPort ;\n\

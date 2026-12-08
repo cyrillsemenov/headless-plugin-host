@@ -184,6 +184,7 @@ mod tests {
             _plugin_uri: &str,
             _sample_rate: f64,
             _max_block_frames: u32,
+            _sequence_size: u32,
         ) -> HostResult<InstantiatedPlugin> {
             Err(HostError::Unsupported(
                 "fake discovery does not instantiate plugins".into(),
@@ -215,6 +216,8 @@ mod tests {
                 is_atom: false,
                 atom_buffer_types: Vec::new(),
                 atom_supports: Vec::new(),
+                minimum_size: None,
+                as_large_as: None,
                 group: None,
                 default: Some(0.5),
                 min: Some(0.0),

@@ -40,6 +40,10 @@ pub const LV2_BUF_SIZE_NS: &str = "http://lv2plug.in/ns/ext/buf-size#";
 pub const LV2_BUF_SIZE_BOUNDED_BLOCK_LENGTH: &str =
     "http://lv2plug.in/ns/ext/buf-size#boundedBlockLength";
 pub const LV2_BUF_SIZE_MAX_BLOCK_LENGTH: &str = "http://lv2plug.in/ns/ext/buf-size#maxBlockLength";
+pub const LV2_BUF_SIZE_SEQUENCE_SIZE: &str = "http://lv2plug.in/ns/ext/buf-size#sequenceSize";
+pub const LV2_RESIZE_PORT_NS: &str = "http://lv2plug.in/ns/ext/resize-port#";
+pub const LV2_RESIZE_PORT_MINIMUM_SIZE: &str = "http://lv2plug.in/ns/ext/resize-port#minimumSize";
+pub const LV2_RESIZE_PORT_AS_LARGE_AS: &str = "http://lv2plug.in/ns/ext/resize-port#asLargeAs";
 pub const LV2_OPTIONAL_FEATURE: &str = "http://lv2plug.in/ns/lv2core#optionalFeature";
 pub const LV2_REQUIRED_FEATURE: &str = "http://lv2plug.in/ns/lv2core#requiredFeature";
 pub const DOAP_NAME: &str = "http://usefulinc.com/ns/doap#name";
@@ -98,6 +102,9 @@ mod tests {
         assert!(LV2_OPTIONS_INTERFACE.starts_with(LV2_OPTIONS_NS));
         assert!(LV2_BUF_SIZE_BOUNDED_BLOCK_LENGTH.starts_with(LV2_BUF_SIZE_NS));
         assert!(LV2_BUF_SIZE_MAX_BLOCK_LENGTH.starts_with(LV2_BUF_SIZE_NS));
+        assert!(LV2_BUF_SIZE_SEQUENCE_SIZE.starts_with(LV2_BUF_SIZE_NS));
+        assert!(LV2_RESIZE_PORT_MINIMUM_SIZE.starts_with(LV2_RESIZE_PORT_NS));
+        assert!(LV2_RESIZE_PORT_AS_LARGE_AS.starts_with(LV2_RESIZE_PORT_NS));
         assert!(SUPPORTED_FEATURES.contains(&LV2_URID_MAP));
         assert!(SUPPORTED_FEATURES.contains(&LV2_URID_UNMAP));
         assert!(SUPPORTED_FEATURES.contains(&LV2_OPTIONS_FEATURE));

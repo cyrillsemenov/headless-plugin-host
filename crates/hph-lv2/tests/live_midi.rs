@@ -277,6 +277,44 @@ fn lv2_clamps_past_end_midi_offsets_across_splits() -> Result<(), Box<dyn std::e
 }
 
 #[test]
+fn lv2_atom_buffers_grow_for_declared_minimum_size() -> Result<(), Box<dyn std::error::Error>> {
+    let bundle_dir = temp_bundle(None)?;
+    let bundle = Lv2Bundle::load(&bundle_dir.dir)?;
+    let mut instance = bundle.create_instance(Some(PLUGIN_URI))?;
+
+    instance.activate(48_000.0, 1, 512)?;
+    instance.start_processing()?;
+
+    // The fixture declares `rsz:minimumSize 65536` on the MIDI input port and
+    // `rsz:asLargeAs "midiIn"` on the output port. 2000 three-byte MIDI events
+    // need roughly 48 KiB of sequence space, so they cannot fit in the default
+    // 32 KiB atom buffers.
+    const EVENT_COUNT: usize = 2000;
+    let events: Vec<ProcessEvent> = (0..EVENT_COUNT)
+        .map(|index| note_on((index % 64) as u32, 0, (index % 128) as i16, 1.0))
+        .collect();
+
+    let out_events = render(instance.as_mut(), 64, &events)?;
+    assert_eq!(out_events.len(), EVENT_COUNT);
+    for (index, event) in out_events.iter().enumerate() {
+        assert!(matches!(
+            event,
+            ProcessEvent::NoteOn {
+                sample_offset,
+                port_index: 5,
+                channel: 0,
+                key,
+                ..
+            } if *sample_offset == (index % 64) as u32 && *key == (index % 128) as i16
+        ));
+    }
+
+    instance.stop_processing();
+    instance.deactivate();
+    Ok(())
+}
+
+#[test]
 fn lv2_ignores_midi_events_for_unknown_input_ports() -> Result<(), Box<dyn std::error::Error>> {
     let bundle_dir = temp_bundle(None)?;
     let bundle = Lv2Bundle::load(&bundle_dir.dir)?;
