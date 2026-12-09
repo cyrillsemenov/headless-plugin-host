@@ -163,7 +163,9 @@ fn descriptor_from_plugin(plugin: &DiscoveredPlugin) -> PluginDescriptorInfo {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::discovery::{DiscoveredPort, InstantiatedPlugin, LilvDiscovery};
+    use crate::discovery::{
+        DiscoveredParamMetadata, DiscoveredPort, InstantiatedPlugin, LilvDiscovery,
+    };
     use std::collections::HashMap;
 
     struct FakeDiscovery {
@@ -219,6 +221,7 @@ mod tests {
                 minimum_size: None,
                 as_large_as: None,
                 group: None,
+                metadata: DiscoveredParamMetadata::default(),
                 default: Some(0.5),
                 min: Some(0.0),
                 max: Some(1.0),

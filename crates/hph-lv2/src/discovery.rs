@@ -36,6 +36,36 @@ pub(crate) struct DiscoveredAudioBus {
     pub port_indices: Vec<u32>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct DiscoveredParamMetadata {
+    /// `lv2:designation`, such as `lv2:enabled` or `lv2:latency`.
+    pub designation: Option<String>,
+    /// `lv2:portProperty` values, such as `lv2:integer` or
+    /// `port-props:logarithmic`.
+    pub port_properties: Vec<String>,
+    /// `units:unit` metadata, when the port declares a unit.
+    pub unit: Option<DiscoveredUnit>,
+    /// `lv2:scalePoint` labels sorted by value.
+    pub scale_points: Vec<DiscoveredScalePoint>,
+    /// `port-props:rangeSteps`, when the plugin declares discrete steps.
+    pub range_steps: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct DiscoveredUnit {
+    pub uri: String,
+    /// `units:symbol`, the short suffix used in compact displays.
+    pub symbol: Option<String>,
+    /// `units:render`, the printf-style display format.
+    pub render: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct DiscoveredScalePoint {
+    pub label: String,
+    pub value: f64,
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct DiscoveredPort {
     pub index: u32,
@@ -57,6 +87,8 @@ pub(crate) struct DiscoveredPort {
     /// another port's buffer.
     pub as_large_as: Option<String>,
     pub group: Option<DiscoveredPortGroup>,
+    // Read in 10.1 and consumed by parameter mapping/text in 10.2+.
+    pub metadata: DiscoveredParamMetadata,
     pub default: Option<f64>,
     pub min: Option<f64>,
     pub max: Option<f64>,
@@ -552,6 +584,7 @@ mod tests {
             minimum_size: None,
             as_large_as: None,
             group: None,
+            metadata: DiscoveredParamMetadata::default(),
             default: None,
             min: None,
             max: None,

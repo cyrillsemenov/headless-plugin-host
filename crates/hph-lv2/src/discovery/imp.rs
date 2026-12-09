@@ -1,8 +1,8 @@
 //! Real `lilv` implementation of LV2 discovery.
 
 use super::{
-    DiscoveredBundle, DiscoveredPlugin, DiscoveredPort, DiscoveredPortGroup, InstantiatedPlugin,
-    LilvDiscovery,
+    DiscoveredBundle, DiscoveredParamMetadata, DiscoveredPlugin, DiscoveredPort,
+    DiscoveredPortGroup, DiscoveredScalePoint, DiscoveredUnit, InstantiatedPlugin, LilvDiscovery,
 };
 use crate::features::HostFeatures;
 use crate::uri;
@@ -188,6 +188,112 @@ fn first_port_value_string(
     let values =
         OwnedNodes::from_raw(unsafe { lilv_port_get_value(plugin, port, predicate.as_ptr()) });
     first_nodes_string(&values)
+}
+
+fn first_port_value_trimmed(
+    plugin: *const LilvPlugin,
+    port: *const LilvPort,
+    predicate: &OwnedNode,
+) -> Option<String> {
+    first_port_value_string(plugin, port, predicate)
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+}
+
+fn world_get_string(
+    world: &World,
+    subject: *const LilvNode,
+    predicate: &OwnedNode,
+) -> Option<String> {
+    let node = OwnedNode::from_raw(unsafe {
+        lilv_world_get(world.0, subject, predicate.as_ptr(), std::ptr::null())
+    });
+    let value = unsafe { node_string(node.as_ptr()) };
+    (!value.is_empty()).then_some(value)
+}
+
+fn port_unit(
+    world: &World,
+    plugin: *const LilvPlugin,
+    port: *const LilvPort,
+    predicate: &OwnedNode,
+) -> Option<DiscoveredUnit> {
+    let uri = first_port_value_trimmed(plugin, port, predicate)?;
+    let unit_node = uri_node(world, &uri).ok()?;
+    let symbol = uri_node(world, uri::LV2_UNITS_SYMBOL)
+        .ok()
+        .and_then(|predicate| world_get_string(world, unit_node.as_ptr(), &predicate));
+    let render = uri_node(world, uri::LV2_UNITS_RENDER)
+        .ok()
+        .and_then(|predicate| world_get_string(world, unit_node.as_ptr(), &predicate));
+    Some(DiscoveredUnit {
+        uri,
+        symbol,
+        render,
+    })
+}
+
+fn port_scale_points(
+    world: &World,
+    plugin: *const LilvPlugin,
+    port: *const LilvPort,
+    predicate: &OwnedNode,
+) -> Vec<DiscoveredScalePoint> {
+    let nodes =
+        OwnedNodes::from_raw(unsafe { lilv_port_get_value(plugin, port, predicate.as_ptr()) });
+    if nodes.0.is_null() {
+        return Vec::new();
+    }
+    let Ok(label_predicate) = uri_node(world, uri::RDFS_LABEL) else {
+        return Vec::new();
+    };
+    let Ok(value_predicate) = uri_node(world, uri::RDF_VALUE) else {
+        return Vec::new();
+    };
+
+    let mut points = Vec::new();
+    unsafe {
+        let mut iter = lilv_nodes_begin(nodes.0);
+        while !lilv_nodes_is_end(nodes.0, iter) {
+            let point = lilv_nodes_get(nodes.0, iter);
+            if !point.is_null() {
+                let label = world_get_string(world, point, &label_predicate);
+                let value = world_get_string(world, point, &value_predicate)
+                    .and_then(|value| value.trim().parse::<f64>().ok());
+                if let (Some(label), Some(value)) = (label, value) {
+                    points.push(DiscoveredScalePoint { label, value });
+                }
+            }
+            iter = lilv_nodes_next(nodes.0, iter);
+        }
+    }
+    points.sort_by(|a, b| {
+        a.value
+            .total_cmp(&b.value)
+            .then_with(|| a.label.cmp(&b.label))
+    });
+    points
+}
+
+fn port_metadata(
+    world: &World,
+    plugin: *const LilvPlugin,
+    port: *const LilvPort,
+) -> HostResult<DiscoveredParamMetadata> {
+    let designation_predicate = uri_node(world, uri::LV2_DESIGNATION)?;
+    let port_property_predicate = uri_node(world, uri::LV2_PORT_PROPERTY)?;
+    let range_steps_predicate = uri_node(world, uri::LV2_PORT_PROPS_RANGE_STEPS)?;
+    let unit_predicate = uri_node(world, uri::LV2_UNITS_UNIT)?;
+    let scale_point_predicate = uri_node(world, uri::LV2_SCALE_POINT)?;
+
+    Ok(DiscoveredParamMetadata {
+        designation: first_port_value_trimmed(plugin, port, &designation_predicate),
+        port_properties: port_value_strings(plugin, port, &port_property_predicate),
+        unit: port_unit(world, plugin, port, &unit_predicate),
+        scale_points: port_scale_points(world, plugin, port, &scale_point_predicate),
+        range_steps: first_port_value_trimmed(plugin, port, &range_steps_predicate)
+            .and_then(|value| value.parse::<u32>().ok()),
+    })
 }
 
 fn port_group(
@@ -453,6 +559,7 @@ unsafe fn describe_port(
             .map(|value| value.trim().to_owned())
             .filter(|value| !value.is_empty()),
         group: port_group(world, plugin, port, &group_predicate),
+        metadata: port_metadata(world, plugin, port)?,
         default: range_value(OwnedNode::from_raw(def_ptr)),
         min: range_value(OwnedNode::from_raw(min_ptr)),
         max: range_value(OwnedNode::from_raw(max_ptr)),
@@ -536,6 +643,165 @@ mod tests {
             .ok_or("midiOut port missing")?;
         assert_eq!(output.minimum_size, None);
         assert_eq!(output.as_large_as.as_deref(), Some("midiIn"));
+        Ok(())
+    }
+
+    #[test]
+    fn discovery_reads_parameter_metadata() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = temp_bundle_dir("params");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir)?;
+
+        fs::write(
+            dir.join("manifest.ttl"),
+            "@prefix lv2: <http://lv2plug.in/ns/lv2core#> .\n\
+             @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n\
+             \n\
+             <http://hph.example.org/lv2/params#plugin>\n\
+             \x20   a lv2:Plugin ;\n\
+             \x20   rdfs:seeAlso <params.ttl> .\n",
+        )?;
+        fs::write(
+            dir.join("params.ttl"),
+            "@prefix lv2: <http://lv2plug.in/ns/lv2core#> .\n\
+             @prefix doap: <http://usefulinc.com/ns/doap#> .\n\
+             @prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .\n\
+             @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n\
+             @prefix units: <http://lv2plug.in/ns/extensions/units#> .\n\
+             @prefix props: <http://lv2plug.in/ns/ext/port-props#> .\n\
+             \n\
+             <http://hph.example.org/lv2/params#plugin>\n\
+             \x20   a lv2:Plugin ;\n\
+             \x20   doap:name \"Parameter Discovery Test\" ;\n\
+             \x20   lv2:minorVersion 1 ;\n\
+             \x20   lv2:microVersion 0 ;\n\
+             \x20   lv2:port [\n\
+             \x20       a lv2:InputPort , lv2:ControlPort ;\n\
+             \x20       lv2:index 0 ;\n\
+             \x20       lv2:symbol \"enabled\" ;\n\
+             \x20       lv2:name \"Enabled\" ;\n\
+             \x20       lv2:designation lv2:enabled ;\n\
+             \x20       lv2:portProperty lv2:integer , lv2:toggled ;\n\
+             \x20       props:rangeSteps 1 ;\n\
+             \x20       lv2:default 1 ;\n\
+             \x20       lv2:minimum 0 ;\n\
+             \x20       lv2:maximum 1\n\
+             \x20   ] , [\n\
+             \x20       a lv2:InputPort , lv2:ControlPort ;\n\
+             \x20       lv2:index 1 ;\n\
+             \x20       lv2:symbol \"mode\" ;\n\
+             \x20       lv2:name \"Mode\" ;\n\
+             \x20       lv2:portProperty lv2:integer , lv2:enumeration ;\n\
+             \x20       lv2:scalePoint [ rdfs:label \"Low\" ; rdf:value 0 ] ,\n\
+             \x20           [ rdfs:label \"Mid\" ; rdf:value 1 ] ,\n\
+             \x20           [ rdfs:label \"High\" ; rdf:value 2 ] ;\n\
+             \x20       lv2:default 0 ;\n\
+             \x20       lv2:minimum 0 ;\n\
+             \x20       lv2:maximum 2\n\
+             \x20   ] , [\n\
+             \x20       a lv2:InputPort , lv2:ControlPort ;\n\
+             \x20       lv2:index 2 ;\n\
+             \x20       lv2:symbol \"frequency\" ;\n\
+             \x20       lv2:name \"Frequency\" ;\n\
+             \x20       units:unit <urn:hph:unit:hz> ;\n\
+             \x20       lv2:portProperty props:logarithmic , props:notOnGUI ,\n\
+             \x20           props:notAutomatic , props:trigger ;\n\
+             \x20       lv2:default 440 ;\n\
+             \x20       lv2:minimum 20 ;\n\
+             \x20       lv2:maximum 20000\n\
+             \x20   ] , [\n\
+             \x20       a lv2:InputPort , lv2:ControlPort ;\n\
+             \x20       lv2:index 3 ;\n\
+             \x20       lv2:symbol \"plain\" ;\n\
+             \x20       lv2:name \"Plain\" ;\n\
+             \x20       lv2:default 0 ;\n\
+             \x20       lv2:minimum 0 ;\n\
+             \x20       lv2:maximum 1\n\
+             \x20   ] .\n\
+             \n\
+             <urn:hph:unit:hz>\n\
+             \x20   a units:Unit ;\n\
+             \x20   units:symbol \"Hz\" ;\n\
+             \x20   units:render \"%f Hz\" .\n",
+        )?;
+
+        let bundle = unsafe { load_bundle_impl(&dir) };
+        let _ = fs::remove_dir_all(&dir);
+        let bundle = bundle?;
+        let ports = &bundle.plugins[0].ports;
+
+        let enabled = ports
+            .iter()
+            .find(|port| port.symbol == "enabled")
+            .ok_or("enabled port missing")?;
+        assert_eq!(
+            enabled.metadata.designation.as_deref(),
+            Some(uri::LV2_ENABLED)
+        );
+        assert_eq!(enabled.metadata.range_steps, Some(1));
+        assert!(enabled
+            .metadata
+            .port_properties
+            .contains(&uri::LV2_INTEGER.to_string()));
+        assert!(enabled
+            .metadata
+            .port_properties
+            .contains(&uri::LV2_TOGGLED.to_string()));
+        assert!(enabled.metadata.unit.is_none());
+        assert!(enabled.metadata.scale_points.is_empty());
+
+        let mode = ports
+            .iter()
+            .find(|port| port.symbol == "mode")
+            .ok_or("mode port missing")?;
+        assert_eq!(
+            mode.metadata.scale_points,
+            vec![
+                DiscoveredScalePoint {
+                    label: "Low".into(),
+                    value: 0.0,
+                },
+                DiscoveredScalePoint {
+                    label: "Mid".into(),
+                    value: 1.0,
+                },
+                DiscoveredScalePoint {
+                    label: "High".into(),
+                    value: 2.0,
+                },
+            ]
+        );
+
+        let frequency = ports
+            .iter()
+            .find(|port| port.symbol == "frequency")
+            .ok_or("frequency port missing")?;
+        let unit = frequency.metadata.unit.as_ref().ok_or("unit missing")?;
+        assert_eq!(unit.uri, "urn:hph:unit:hz");
+        assert_eq!(unit.symbol.as_deref(), Some("Hz"));
+        assert_eq!(unit.render.as_deref(), Some("%f Hz"));
+        assert!(frequency
+            .metadata
+            .port_properties
+            .contains(&uri::LV2_PORT_PROPS_LOGARITHMIC.to_string()));
+        assert!(frequency
+            .metadata
+            .port_properties
+            .contains(&uri::LV2_PORT_PROPS_NOT_ON_GUI.to_string()));
+        assert!(frequency
+            .metadata
+            .port_properties
+            .contains(&uri::LV2_PORT_PROPS_NOT_AUTOMATIC.to_string()));
+        assert!(frequency
+            .metadata
+            .port_properties
+            .contains(&uri::LV2_PORT_PROPS_TRIGGER.to_string()));
+
+        let plain = ports
+            .iter()
+            .find(|port| port.symbol == "plain")
+            .ok_or("plain port missing")?;
+        assert_eq!(plain.metadata, DiscoveredParamMetadata::default());
         Ok(())
     }
 }

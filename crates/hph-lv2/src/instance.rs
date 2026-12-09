@@ -1004,7 +1004,7 @@ impl PluginInstance for Lv2PluginInstance {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::discovery::DiscoveredPort;
+    use crate::discovery::{DiscoveredParamMetadata, DiscoveredPort};
     use hph_core::PluginDescriptorInfo;
 
     fn instance() -> Lv2PluginInstance {
@@ -1034,6 +1034,7 @@ mod tests {
                 minimum_size: None,
                 as_large_as: None,
                 group: None,
+                metadata: DiscoveredParamMetadata::default(),
                 default: None,
                 min: None,
                 max: None,
@@ -1052,6 +1053,7 @@ mod tests {
                 minimum_size: None,
                 as_large_as: None,
                 group: None,
+                metadata: DiscoveredParamMetadata::default(),
                 default: None,
                 min: None,
                 max: None,
@@ -1070,6 +1072,7 @@ mod tests {
                 minimum_size: None,
                 as_large_as: None,
                 group: None,
+                metadata: DiscoveredParamMetadata::default(),
                 default: Some(0.25),
                 min: Some(0.0),
                 max: Some(1.0),
@@ -1090,6 +1093,7 @@ mod tests {
                 minimum_size: None,
                 as_large_as: None,
                 group: None,
+                metadata: DiscoveredParamMetadata::default(),
                 default: None,
                 min: None,
                 max: None,
@@ -1151,6 +1155,7 @@ mod tests {
             minimum_size: None,
             as_large_as: None,
             group: None,
+            metadata: DiscoveredParamMetadata::default(),
             default: None,
             min: None,
             max: None,
@@ -1297,6 +1302,7 @@ mod tests {
             minimum_size: None,
             as_large_as: None,
             group: None,
+            metadata: DiscoveredParamMetadata::default(),
             default: None,
             min: None,
             max: None,
