@@ -6,6 +6,7 @@
 //! 1.0 event processing over atom sequences.
 
 pub mod bundle;
+pub mod contracts;
 pub(crate) mod discovery;
 pub(crate) mod events;
 #[cfg_attr(
@@ -16,11 +17,13 @@ pub(crate) mod events;
     allow(dead_code)
 )]
 pub(crate) mod features;
+pub mod gui;
 pub mod instance;
 pub(crate) mod state;
 pub mod uri;
 
 pub use bundle::Lv2Bundle;
+pub use instance::Lv2PluginInstance;
 
 use hph_core::PluginFormat;
 use hph_lv2_sys as _;

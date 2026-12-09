@@ -1,5 +1,8 @@
 name: Release CD (macOS Universal, Windows & Linux Binaries)
 
+# Release archives are built without LV2; enabling it requires system lilv
+# and a source build (`cargo install --path crates/hph-cli --features lv2`).
+
 on:
   push:
     tags:

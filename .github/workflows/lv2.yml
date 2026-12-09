@@ -1,5 +1,8 @@
 name: LV2 (macOS, Windows & Linux)
 
+# Manually triggered LV2 matrix. This workflow stays off push/pull_request
+# because the backend links against system lilv; enable it on demand.
+
 on:
   workflow_dispatch:
 

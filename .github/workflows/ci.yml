@@ -1,5 +1,8 @@
 name: CI (macOS, Windows & Linux)
 
+# LV2 is feature-gated and requires system lilv; it is exercised by the
+# manually triggered lv2.yml workflow instead of this push/PR matrix.
+
 on:
   push:
     branches: ["main", "master"]

@@ -76,8 +76,9 @@ fn profile_dirs() -> Vec<PathBuf> {
 fn built_library() -> Result<PathBuf, Box<dyn std::error::Error>> {
     let name = library_name();
     let mut searched = Vec::new();
-    let mut newest: Option<(SystemTime, PathBuf)> = None;
 
+    // Resolve one profile at a time so the profile that contains the running
+    // test binary wins over a newer artifact from an unrelated profile.
     for profile in profile_dirs() {
         let mut candidates = vec![profile.join(name), profile.join("deps").join(name)];
 
@@ -94,6 +95,7 @@ fn built_library() -> Result<PathBuf, Box<dyn std::error::Error>> {
             );
         }
 
+        let mut newest: Option<(SystemTime, PathBuf)> = None;
         for candidate in candidates {
             searched.push(candidate.clone());
             let Ok(metadata) = candidate.metadata() else {
@@ -110,10 +112,10 @@ fn built_library() -> Result<PathBuf, Box<dyn std::error::Error>> {
                 newest = Some((modified, candidate));
             }
         }
-    }
 
-    if let Some((_, path)) = newest {
-        return Ok(path);
+        if let Some((_, path)) = newest {
+            return Ok(path);
+        }
     }
 
     let searched = searched
