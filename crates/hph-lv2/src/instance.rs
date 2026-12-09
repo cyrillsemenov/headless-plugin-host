@@ -179,6 +179,162 @@ fn control_initial_value(port: &DiscoveredPort) -> f64 {
     port.default.unwrap_or(low).clamp(low, high)
 }
 
+fn has_port_property(port: &DiscoveredPort, property: &str) -> bool {
+    port.metadata
+        .port_properties
+        .iter()
+        .any(|value| value == property)
+}
+
+fn is_enabled_designation(port: &DiscoveredPort) -> bool {
+    port.metadata.designation.as_deref() == Some(uri::LV2_ENABLED)
+}
+
+fn is_integer_port(port: &DiscoveredPort) -> bool {
+    has_port_property(port, uri::LV2_INTEGER)
+}
+
+fn is_toggled_port(port: &DiscoveredPort) -> bool {
+    has_port_property(port, uri::LV2_TOGGLED)
+}
+
+fn is_enumeration_port(port: &DiscoveredPort) -> bool {
+    has_port_property(port, uri::LV2_ENUMERATION)
+}
+
+fn is_stepped_port(port: &DiscoveredPort) -> bool {
+    is_integer_port(port)
+        || is_toggled_port(port)
+        || is_enumeration_port(port)
+        || port.metadata.range_steps.is_some()
+        || (is_enabled_designation(port) && control_range(port) == (0.0, 1.0))
+}
+
+fn is_hidden_port(port: &DiscoveredPort) -> bool {
+    has_port_property(port, uri::LV2_PORT_PROPS_NOT_ON_GUI)
+}
+
+fn is_automatable_port(port: &DiscoveredPort) -> bool {
+    port.is_input
+        && !has_port_property(port, uri::LV2_PORT_PROPS_NOT_AUTOMATIC)
+        && !has_port_property(port, uri::LV2_PORT_PROPS_TRIGGER)
+}
+
+fn nearest_scale_point(port: &DiscoveredPort, value: f64) -> Option<&str> {
+    const SCALE_POINT_EPSILON: f64 = 1e-6;
+    let mut best: Option<(&str, f64)> = None;
+    for point in &port.metadata.scale_points {
+        let distance = (point.value - value).abs();
+        if distance > SCALE_POINT_EPSILON {
+            continue;
+        }
+        match best {
+            Some((_, best_distance)) if distance >= best_distance => {}
+            _ => best = Some((point.label.as_str(), distance)),
+        }
+    }
+    best.map(|(label, _)| label)
+}
+
+fn render_unit_value(render: &str, value: f64, is_integer: bool) -> Option<String> {
+    if render.contains("%f") {
+        let rendered = if is_integer {
+            format!("{value:.0}")
+        } else {
+            format!("{value:.3}")
+        };
+        return Some(render.replace("%f", &rendered).replace("%%", "%"));
+    }
+    if render.contains("%d") || render.contains("%i") {
+        let rendered = format!("{}", value.round() as i64);
+        return Some(
+            render
+                .replace("%d", &rendered)
+                .replace("%i", &rendered)
+                .replace("%%", "%"),
+        );
+    }
+    None
+}
+
+fn format_param_value(port: &DiscoveredPort, value: f64) -> String {
+    if let Some(label) = nearest_scale_point(port, value) {
+        return label.to_string();
+    }
+
+    if is_toggled_port(port) || (is_enabled_designation(port) && control_range(port) == (0.0, 1.0))
+    {
+        return if value >= 0.5 {
+            "On".to_string()
+        } else {
+            "Off".to_string()
+        };
+    }
+
+    let integer = is_integer_port(port);
+    if let Some(unit) = &port.metadata.unit {
+        if let Some(render) = &unit.render {
+            if let Some(rendered) = render_unit_value(render, value, integer) {
+                return rendered;
+            }
+        }
+        let number = if integer {
+            format!("{value:.0}")
+        } else {
+            format!("{value:.3}")
+        };
+        if let Some(symbol) = &unit.symbol {
+            if !symbol.is_empty() {
+                return format!("{number} {symbol}");
+            }
+        }
+        return number;
+    }
+
+    if integer {
+        format!("{value:.0}")
+    } else {
+        format!("{value:.3}")
+    }
+}
+
+fn parse_param_text(port: &DiscoveredPort, text: &str) -> Option<f64> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    for point in &port.metadata.scale_points {
+        if point.label.eq_ignore_ascii_case(trimmed) {
+            return Some(point.value);
+        }
+    }
+
+    if is_toggled_port(port) || (is_enabled_designation(port) && control_range(port) == (0.0, 1.0))
+    {
+        match trimmed.to_ascii_lowercase().as_str() {
+            "on" | "true" | "yes" => return Some(1.0),
+            "off" | "false" | "no" => return Some(0.0),
+            _ => {}
+        }
+    }
+
+    if let Ok(value) = trimmed.parse::<f64>() {
+        return Some(value);
+    }
+
+    let cleaned = trimmed.replace(',', ".");
+    if let Ok(value) = cleaned.parse::<f64>() {
+        return Some(value);
+    }
+
+    let numeric: String = cleaned
+        .chars()
+        .take_while(|ch| ch.is_ascii_digit() || matches!(ch, '.' | '-' | '+' | 'e' | 'E'))
+        .collect();
+    numeric.parse::<f64>().ok()
+}
+
 pub struct Lv2PluginInstance {
     descriptor: PluginDescriptorInfo,
     plugin: DiscoveredPlugin,
@@ -633,6 +789,11 @@ impl PluginInstance for Lv2PluginInstance {
             .filter_map(|&id| self.control_port(id))
             .map(|port| {
                 let (min_value, max_value) = control_range(port);
+                let stepped = is_stepped_port(port);
+                let hidden = is_hidden_port(port);
+                let bypass = port.is_input && is_enabled_designation(port);
+                let readonly = !port.is_input;
+                let automatable = is_automatable_port(port) && !readonly;
                 ParamInfo {
                     id: port.index,
                     index: port.index,
@@ -642,12 +803,12 @@ impl PluginInstance for Lv2PluginInstance {
                     max_value,
                     default_value: control_initial_value(port),
                     flags: ParamFlags {
-                        is_stepped: false,
+                        is_stepped: stepped,
                         is_periodic: false,
-                        is_hidden: false,
-                        is_readonly: !port.is_input,
-                        is_bypass: false,
-                        is_automatable: port.is_input,
+                        is_hidden: hidden,
+                        is_readonly: readonly,
+                        is_bypass: bypass,
+                        is_automatable: automatable,
                         is_automatable_per_note_id: false,
                         is_automatable_per_key: false,
                         is_automatable_per_channel: false,
@@ -672,12 +833,14 @@ impl PluginInstance for Lv2PluginInstance {
             .or_else(|| self.control_port(param_id).and_then(|port| port.default))
     }
 
-    fn param_value_to_text(&self, _param_id: u32, value: f64) -> Option<String> {
-        Some(format!("{value:.3}"))
+    fn param_value_to_text(&self, param_id: u32, value: f64) -> Option<String> {
+        self.control_port(param_id)
+            .map(|port| format_param_value(port, value))
     }
 
-    fn param_text_to_value(&self, _param_id: u32, text: &str) -> Option<f64> {
-        text.trim().parse::<f64>().ok()
+    fn param_text_to_value(&self, param_id: u32, text: &str) -> Option<f64> {
+        self.control_port(param_id)
+            .and_then(|port| parse_param_text(port, text))
     }
 
     fn flush_params(
@@ -1004,7 +1167,9 @@ impl PluginInstance for Lv2PluginInstance {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::discovery::{DiscoveredParamMetadata, DiscoveredPort};
+    use crate::discovery::{
+        DiscoveredParamMetadata, DiscoveredPort, DiscoveredScalePoint, DiscoveredUnit,
+    };
     use hph_core::PluginDescriptorInfo;
 
     fn instance() -> Lv2PluginInstance {
@@ -1285,6 +1450,194 @@ mod tests {
         assert_eq!(params[0].default_value, 0.25);
         assert!(params[0].flags.is_automatable);
         assert_eq!(inst.get_param_value(2), Some(0.25));
+    }
+
+    fn control_port(
+        index: u32,
+        symbol: &str,
+        is_input: bool,
+        metadata: DiscoveredParamMetadata,
+    ) -> DiscoveredPort {
+        DiscoveredPort {
+            index,
+            symbol: symbol.into(),
+            name: symbol.into(),
+            is_input,
+            is_audio: false,
+            is_control: true,
+            is_cv: false,
+            is_atom: false,
+            atom_buffer_types: Vec::new(),
+            atom_supports: Vec::new(),
+            minimum_size: None,
+            as_large_as: None,
+            group: None,
+            metadata,
+            default: Some(0.0),
+            min: Some(0.0),
+            max: Some(1.0),
+        }
+    }
+
+    fn property_metadata(properties: &[&str]) -> DiscoveredParamMetadata {
+        DiscoveredParamMetadata {
+            port_properties: properties
+                .iter()
+                .map(|value| (*value).to_string())
+                .collect(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn params_map_lv2_metadata_to_flags() {
+        let enabled = DiscoveredParamMetadata {
+            designation: Some(uri::LV2_ENABLED.into()),
+            port_properties: vec![uri::LV2_TOGGLED.into(), uri::LV2_INTEGER.into()],
+            ..Default::default()
+        };
+        let inst = build_instance(
+            None,
+            vec![
+                control_port(3, "enabled", true, enabled),
+                control_port(
+                    4,
+                    "mode",
+                    true,
+                    property_metadata(&[uri::LV2_ENUMERATION, uri::LV2_INTEGER]),
+                ),
+                control_port(
+                    5,
+                    "secret",
+                    true,
+                    property_metadata(&[uri::LV2_PORT_PROPS_NOT_ON_GUI]),
+                ),
+                control_port(
+                    6,
+                    "momentary",
+                    true,
+                    property_metadata(&[
+                        uri::LV2_PORT_PROPS_TRIGGER,
+                        uri::LV2_PORT_PROPS_NOT_AUTOMATIC,
+                    ]),
+                ),
+                control_port(
+                    7,
+                    "steps",
+                    true,
+                    DiscoveredParamMetadata {
+                        range_steps: Some(7),
+                        ..Default::default()
+                    },
+                ),
+                control_port(8, "meter", false, DiscoveredParamMetadata::default()),
+                {
+                    let mut cv = control_port(9, "cv", true, DiscoveredParamMetadata::default());
+                    cv.is_cv = true;
+                    cv
+                },
+                {
+                    let mut audio =
+                        control_port(10, "audio_in", true, DiscoveredParamMetadata::default());
+                    audio.is_control = false;
+                    audio.is_audio = true;
+                    audio
+                },
+            ],
+        );
+        let params = inst.params();
+        let param = |id: u32| params.iter().find(|param| param.id == id).unwrap();
+
+        let enabled = param(3);
+        assert!(enabled.flags.is_bypass);
+        assert!(enabled.flags.is_stepped);
+        assert!(enabled.flags.is_automatable);
+        assert!(!enabled.flags.is_hidden);
+
+        let mode = param(4);
+        assert!(mode.flags.is_stepped);
+        assert!(!mode.flags.is_bypass);
+
+        assert!(param(5).flags.is_hidden);
+        assert!(!param(6).flags.is_automatable);
+        assert!(param(7).flags.is_stepped);
+
+        let meter = param(8);
+        assert!(meter.flags.is_readonly);
+        assert!(!meter.flags.is_automatable);
+        assert!(!meter.flags.is_bypass);
+
+        assert_eq!(params.len(), 7);
+        assert!(!params.iter().any(|param| param.id == 9 || param.id == 10));
+    }
+
+    #[test]
+    fn param_text_uses_scale_points_units_and_toggle_labels() {
+        let enabled = DiscoveredParamMetadata {
+            designation: Some(uri::LV2_ENABLED.into()),
+            port_properties: vec![uri::LV2_TOGGLED.into(), uri::LV2_INTEGER.into()],
+            ..Default::default()
+        };
+        let mode = DiscoveredParamMetadata {
+            port_properties: vec![uri::LV2_ENUMERATION.into(), uri::LV2_INTEGER.into()],
+            scale_points: vec![
+                DiscoveredScalePoint {
+                    label: "Low".into(),
+                    value: 0.0,
+                },
+                DiscoveredScalePoint {
+                    label: "Mid".into(),
+                    value: 1.0,
+                },
+                DiscoveredScalePoint {
+                    label: "High".into(),
+                    value: 2.0,
+                },
+            ],
+            ..Default::default()
+        };
+        let mut frequency = control_port(
+            5,
+            "frequency",
+            true,
+            DiscoveredParamMetadata {
+                unit: Some(DiscoveredUnit {
+                    uri: "urn:hph:unit:hz".into(),
+                    symbol: Some("Hz".into()),
+                    render: Some("%f Hz".into()),
+                }),
+                ..Default::default()
+            },
+        );
+        frequency.min = Some(20.0);
+        frequency.max = Some(20_000.0);
+        frequency.default = Some(440.0);
+
+        let inst = build_instance(
+            None,
+            vec![
+                control_port(3, "enabled", true, enabled),
+                control_port(4, "mode", true, mode),
+                frequency,
+            ],
+        );
+
+        assert_eq!(inst.param_value_to_text(3, 0.0).as_deref(), Some("Off"));
+        assert_eq!(inst.param_value_to_text(3, 1.0).as_deref(), Some("On"));
+        assert_eq!(inst.param_text_to_value(3, "off"), Some(0.0));
+        assert_eq!(inst.param_text_to_value(3, "TRUE"), Some(1.0));
+
+        assert_eq!(inst.param_value_to_text(4, 1.0).as_deref(), Some("Mid"));
+        assert_eq!(inst.param_value_to_text(4, 2.0).as_deref(), Some("High"));
+        assert_eq!(inst.param_value_to_text(4, 7.0).as_deref(), Some("7"));
+        assert_eq!(inst.param_text_to_value(4, "high"), Some(2.0));
+
+        assert_eq!(
+            inst.param_value_to_text(5, 440.0).as_deref(),
+            Some("440.000 Hz")
+        );
+        assert_eq!(inst.param_text_to_value(5, "440.000 Hz"), Some(440.0));
+        assert_eq!(inst.param_value_to_text(99, 0.0), None);
     }
 
     fn output_control_port(index: u32, name: &str) -> DiscoveredPort {
