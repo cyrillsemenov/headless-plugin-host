@@ -66,7 +66,11 @@ fn lv2_bundle_reports_ports_params_and_latency_probe() -> Result<(), Box<dyn std
     assert!(!audio_ports[1].is_input && audio_ports[1].is_main);
 
     let params = instance.params();
-    assert_eq!(params.len(), 5);
+    assert_eq!(params.len(), 11);
+    assert_eq!(
+        params.iter().map(|param| param.id).collect::<Vec<_>>(),
+        vec![2, 8, 10, 12, 13, 14, 15, 16, 17, 18, 19]
+    );
     assert_eq!(params[0].id, 2);
     assert_eq!(params[0].default_value, 0.5);
     assert!(params[0].flags.is_automatable);
@@ -116,6 +120,62 @@ fn lv2_bundle_reports_ports_params_and_latency_probe() -> Result<(), Box<dyn std
     assert!(probes.iter().any(|probe| {
         probe.name == "latency-reporting" && probe.supported && probe.valid_vtable
     }));
+
+    Ok(())
+}
+
+#[test]
+fn lv2_param_metadata_drives_flags_and_text() -> Result<(), Box<dyn std::error::Error>> {
+    let bundle_dir = temp_bundle(None)?;
+    let bundle = Lv2Bundle::load(&bundle_dir.dir)?;
+    let instance = bundle.create_instance(Some(PLUGIN_URI))?;
+
+    let params = instance.params();
+    let param = |id: u32| params.iter().find(|param| param.id == id).unwrap();
+
+    let enabled = param(14);
+    assert!(enabled.flags.is_bypass);
+    assert!(enabled.flags.is_stepped);
+    assert!(enabled.flags.is_automatable);
+    assert!(!enabled.flags.is_readonly);
+    assert_eq!(enabled.default_value, 1.0);
+    assert_eq!(
+        instance.param_value_to_text(14, 0.0).as_deref(),
+        Some("Off")
+    );
+    assert_eq!(instance.param_value_to_text(14, 1.0).as_deref(), Some("On"));
+    assert_eq!(instance.param_text_to_value(14, "off"), Some(0.0));
+    assert_eq!(instance.param_text_to_value(14, "true"), Some(1.0));
+
+    let mode = param(15);
+    assert!(mode.flags.is_stepped);
+    assert!(!mode.flags.is_bypass);
+    assert_eq!(
+        instance.param_value_to_text(15, 1.0).as_deref(),
+        Some("Mid")
+    );
+    assert_eq!(instance.param_text_to_value(15, "high"), Some(2.0));
+
+    let frequency = param(16);
+    assert!(!frequency.flags.is_stepped);
+    assert_eq!(
+        instance.param_value_to_text(16, 440.0).as_deref(),
+        Some("440.000 Hz")
+    );
+    assert_eq!(instance.param_text_to_value(16, "880.000 Hz"), Some(880.0));
+    assert_eq!(instance.get_param_value(16), Some(440.0));
+
+    assert!(param(17).flags.is_hidden);
+
+    let trigger = param(18);
+    assert!(!trigger.flags.is_automatable);
+    assert!(!trigger.flags.is_stepped);
+
+    let steps = param(19);
+    assert!(steps.flags.is_stepped);
+    assert!(!steps.flags.is_bypass);
+    assert_eq!(instance.param_text_to_value(19, "5"), Some(5.0));
+    assert_eq!(instance.get_param_value(19), Some(3.0));
 
     Ok(())
 }
@@ -530,8 +590,9 @@ fn lv2_ports_are_connected_before_activate() -> Result<(), Box<dyn std::error::E
 
     instance.activate(48_000.0, 1, 512)?;
 
-    // The fixture has 14 ports; `activate()` records how many had a connected
-    // buffer at activation time.
+    // The fixture tracks 14 recognized ports; `activate()` records how many had
+    // a connected buffer at activation time. The metadata-only control ports at
+    // indices 14-19 are intentionally ignored by the test plugin.
     assert_eq!(instance.get_param_value(13), Some(14.0));
 
     instance.start_processing()?;

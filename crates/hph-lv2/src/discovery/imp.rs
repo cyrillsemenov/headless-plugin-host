@@ -218,19 +218,36 @@ fn port_unit(
     port: *const LilvPort,
     predicate: &OwnedNode,
 ) -> Option<DiscoveredUnit> {
-    let uri = first_port_value_trimmed(plugin, port, predicate)?;
-    let unit_node = uri_node(world, &uri).ok()?;
-    let symbol = uri_node(world, uri::LV2_UNITS_SYMBOL)
-        .ok()
-        .and_then(|predicate| world_get_string(world, unit_node.as_ptr(), &predicate));
-    let render = uri_node(world, uri::LV2_UNITS_RENDER)
-        .ok()
-        .and_then(|predicate| world_get_string(world, unit_node.as_ptr(), &predicate));
-    Some(DiscoveredUnit {
-        uri,
-        symbol,
-        render,
-    })
+    let values =
+        OwnedNodes::from_raw(unsafe { lilv_port_get_value(plugin, port, predicate.as_ptr()) });
+    if values.0.is_null() {
+        return None;
+    }
+    unsafe {
+        let iter = lilv_nodes_begin(values.0);
+        if lilv_nodes_is_end(values.0, iter) {
+            return None;
+        }
+        let unit_node = lilv_nodes_get(values.0, iter);
+        if unit_node.is_null() {
+            return None;
+        }
+        // Units are commonly named resources (`units:hz`), but the LV2 data
+        // model also permits inline blank nodes. Resolve symbol/render from the
+        // node itself so both forms work; blank nodes simply have no URI.
+        let uri = node_string(unit_node);
+        let symbol = uri_node(world, uri::LV2_UNITS_SYMBOL)
+            .ok()
+            .and_then(|predicate| world_get_string(world, unit_node, &predicate));
+        let render = uri_node(world, uri::LV2_UNITS_RENDER)
+            .ok()
+            .and_then(|predicate| world_get_string(world, unit_node, &predicate));
+        Some(DiscoveredUnit {
+            uri,
+            symbol,
+            render,
+        })
+    }
 }
 
 fn port_scale_points(

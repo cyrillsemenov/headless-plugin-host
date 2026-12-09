@@ -171,6 +171,10 @@ pub fn temp_bundle(
              @prefix bufs: <http://lv2plug.in/ns/ext/buf-size#> .\n\
              @prefix rsz: <http://lv2plug.in/ns/ext/resize-port#> .\n\
              @prefix pg: <http://lv2plug.in/ns/ext/port-groups#> .\n\
+             @prefix units: <http://lv2plug.in/ns/extensions/units#> .\n\
+             @prefix port-props: <http://lv2plug.in/ns/ext/port-props#> .\n\
+             @prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .\n\
+             @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n\
              \n\
              <http://hph.example.org/lv2/step1#inputGroup>\n\
              \x20   a pg:InputGroup ;\n\
@@ -304,6 +308,72 @@ pub fn temp_bundle(
              \x20       lv2:name \"Ports Connected\" ;\n\
              \x20       lv2:minimum 0.0 ;\n\
              \x20       lv2:maximum 14.0\n\
+             \x20   ] ;\n\
+             \x20   lv2:port [\n\
+             \x20       a lv2:InputPort , lv2:ControlPort ;\n\
+             \x20       lv2:index 14 ;\n\
+             \x20       lv2:symbol \"enabled\" ;\n\
+             \x20       lv2:name \"Enabled\" ;\n\
+             \x20       lv2:default 1.0 ;\n\
+             \x20       lv2:minimum 0.0 ;\n\
+             \x20       lv2:maximum 1.0 ;\n\
+             \x20       lv2:designation lv2:enabled ;\n\
+             \x20       lv2:portProperty lv2:toggled , lv2:integer\n\
+             \x20   ] ;\n\
+             \x20   lv2:port [\n\
+             \x20       a lv2:InputPort , lv2:ControlPort ;\n\
+             \x20       lv2:index 15 ;\n\
+             \x20       lv2:symbol \"mode\" ;\n\
+             \x20       lv2:name \"Mode\" ;\n\
+             \x20       lv2:default 1.0 ;\n\
+             \x20       lv2:minimum 0.0 ;\n\
+             \x20       lv2:maximum 2.0 ;\n\
+             \x20       lv2:portProperty lv2:enumeration , lv2:integer ;\n\
+             \x20       lv2:scalePoint [ rdfs:label \"Low\" ; rdf:value 0.0 ] ,\n\
+             \x20           [ rdfs:label \"Mid\" ; rdf:value 1.0 ] ,\n\
+             \x20           [ rdfs:label \"High\" ; rdf:value 2.0 ]\n\
+             \x20   ] ;\n\
+             \x20   lv2:port [\n\
+             \x20       a lv2:InputPort , lv2:ControlPort ;\n\
+             \x20       lv2:index 16 ;\n\
+             \x20       lv2:symbol \"frequency\" ;\n\
+             \x20       lv2:name \"Frequency\" ;\n\
+             \x20       lv2:default 440.0 ;\n\
+             \x20       lv2:minimum 20.0 ;\n\
+             \x20       lv2:maximum 20000.0 ;\n\
+             \x20       units:unit [ a units:Hz ;\n\
+             \x20           units:symbol \"Hz\" ;\n\
+             \x20           units:render \"%f Hz\" ]\n\
+             \x20   ] ;\n\
+             \x20   lv2:port [\n\
+             \x20       a lv2:InputPort , lv2:ControlPort ;\n\
+             \x20       lv2:index 17 ;\n\
+             \x20       lv2:symbol \"hidden\" ;\n\
+             \x20       lv2:name \"Hidden\" ;\n\
+             \x20       lv2:default 0.5 ;\n\
+             \x20       lv2:minimum 0.0 ;\n\
+             \x20       lv2:maximum 1.0 ;\n\
+             \x20       lv2:portProperty port-props:notOnGUI\n\
+             \x20   ] ;\n\
+             \x20   lv2:port [\n\
+             \x20       a lv2:InputPort , lv2:ControlPort ;\n\
+             \x20       lv2:index 18 ;\n\
+             \x20       lv2:symbol \"trigger\" ;\n\
+             \x20       lv2:name \"Trigger\" ;\n\
+             \x20       lv2:default 0.0 ;\n\
+             \x20       lv2:minimum 0.0 ;\n\
+             \x20       lv2:maximum 1.0 ;\n\
+             \x20       lv2:portProperty port-props:trigger , port-props:notAutomatic\n\
+             \x20   ] ;\n\
+             \x20   lv2:port [\n\
+             \x20       a lv2:InputPort , lv2:ControlPort ;\n\
+             \x20       lv2:index 19 ;\n\
+             \x20       lv2:symbol \"steps\" ;\n\
+             \x20       lv2:name \"Steps\" ;\n\
+             \x20       lv2:default 3.0 ;\n\
+             \x20       lv2:minimum 0.0 ;\n\
+             \x20       lv2:maximum 7.0 ;\n\
+             \x20       port-props:rangeSteps 7\n\
              \x20   ] ;\n\
              \x20   lv2:binary <{binary_uri}> .\n"
         ),
