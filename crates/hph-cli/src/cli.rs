@@ -5,6 +5,8 @@ use hph_au::AuBundle;
 use hph_clap::ClapBundle;
 use hph_core::*;
 use hph_dsp::*;
+#[cfg(feature = "lv2")]
+use hph_lv2::Lv2Bundle;
 use hph_vst3::Vst3Bundle;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
@@ -26,6 +28,8 @@ pub fn load_plugin_bundle(path: &Path) -> HostResult<Arc<dyn PluginBundle>> {
     let loaders: &[FormatLoader] = &[
         ClapBundle::LOADER,
         Vst3Bundle::LOADER,
+        #[cfg(feature = "lv2")]
+        Lv2Bundle::LOADER,
         #[cfg(target_os = "macos")]
         AuBundle::LOADER,
     ];
@@ -51,7 +55,7 @@ pub struct Cli {
 pub enum Commands {
     /// Inspect plugin descriptors, audio/note ports, parameters, and extensions
     Inspect {
-        /// Path to `.clap` bundle or binary
+        /// Path to plugin bundle or binary (LV2 bundle dir or manifest.ttl; requires `--features lv2`)
         plugin: PathBuf,
         /// Optional plugin ID if the bundle contains multiple plugins
         #[arg(long)]
@@ -59,7 +63,7 @@ pub enum Commands {
     },
     /// Run automated validation suite (ABI, extensions, params, state roundtrip, block invariance, RT-allocs, denormals)
     Validate {
-        /// Path to `.clap` bundle or binary
+        /// Path to plugin bundle or binary (LV2 requires `--features lv2`)
         plugin: PathBuf,
         #[arg(long)]
         id: Option<String>,
@@ -68,7 +72,7 @@ pub enum Commands {
     },
     /// Benchmark DSP processing across buffer sizes & sample rates, plus optional GUI profiling
     Bench {
-        /// Path to `.clap` bundle or binary
+        /// Path to plugin bundle or binary (LV2 requires `--features lv2`)
         plugin: PathBuf,
         #[arg(long)]
         id: Option<String>,
@@ -81,7 +85,7 @@ pub enum Commands {
     },
     /// Generate test signals or play an input WAV file through the plugin, measure 4x True-Peak/RMS, and render to WAV
     Render {
-        /// Path to `.clap` bundle or binary
+        /// Path to plugin bundle or binary (LV2 requires `--features lv2`)
         plugin: PathBuf,
         #[arg(long)]
         id: Option<String>,
@@ -118,7 +122,7 @@ pub enum Commands {
     },
     /// Run precision DSP analysis: Spectrum, Bode/Group-Delay, THD+N, Two-Tone IMD, RT60 Reverb, Delay/Latency, Dynamics, or Stereo
     Analyze {
-        /// Path to plugin bundle or binary
+        /// Path to plugin bundle or binary (LV2 requires `--features lv2`)
         plugin: PathBuf,
         #[arg(long)]
         id: Option<String>,
@@ -138,7 +142,7 @@ pub enum Commands {
     },
     /// Run deterministic, seeded chaos / fuzz torture test (prime block sizes, SR hopping, zipper storms, subnormals, overdrive, state corruption)
     Fuzz {
-        /// Path to plugin bundle or binary
+        /// Path to plugin bundle or binary (LV2 requires `--features lv2`)
         plugin: PathBuf,
         #[arg(long)]
         id: Option<String>,
@@ -157,7 +161,7 @@ pub enum Commands {
     },
     /// Open the plugin's GUI offscreen, pump runloop & timers, and save a PNG screenshot
     Screenshot {
-        /// Path to `.clap` bundle or binary
+        /// Path to `.clap`/`.vst3`/`.component` bundle or binary (LV2 GUI is unsupported)
         plugin: PathBuf,
         #[arg(long)]
         id: Option<String>,
@@ -181,7 +185,7 @@ pub enum Commands {
     },
     /// Generate a print-ready white HTML + vector SVG engineering datasheet for a plugin
     Datasheet {
-        /// Path to `.clap`, `.vst3`, or `.component` plugin bundle or binary
+        /// Path to `.clap`, `.vst3`, `.component`, or `.lv2` plugin bundle or binary (LV2 requires `--features lv2`)
         plugin: PathBuf,
         #[arg(long)]
         id: Option<String>,
@@ -242,6 +246,8 @@ pub struct InspectOutput {
     pub parameters: Vec<ParamInfo>,
     pub latency_samples: Option<u32>,
     pub tail_samples: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub activation_error: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -272,7 +278,7 @@ pub struct AnalyzeOutput {
 pub enum SuiteCommand {
     /// Scaffold a new commented `suite.toml` manifest for a plugin
     Init {
-        /// Path to `.clap`, `.vst3`, or `.component` plugin bundle or binary
+        /// Path to `.clap`, `.vst3`, `.component`, or `.lv2` plugin bundle or binary (LV2 requires `--features lv2`)
         plugin: PathBuf,
         #[arg(long)]
         id: Option<String>,

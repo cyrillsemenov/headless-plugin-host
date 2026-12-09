@@ -8,7 +8,10 @@ use std::path::Path;
 pub fn run_inspect(plugin: &Path, id: Option<&str>, json_output: bool) -> Result<()> {
     let bundle = load_plugin_bundle(plugin)?;
     let mut instance = bundle.create_instance(id)?;
-    let _ = instance.activate(48000.0, 1, 1024);
+    let activation_error = instance
+        .activate(48000.0, 1, 1024)
+        .err()
+        .map(|err| err.to_string());
 
     let out = InspectOutput {
         bundle_descriptors: bundle.descriptors(),
@@ -19,6 +22,7 @@ pub fn run_inspect(plugin: &Path, id: Option<&str>, json_output: bool) -> Result
         parameters: instance.params(),
         latency_samples: instance.latency_samples(),
         tail_samples: instance.tail_samples(),
+        activation_error,
     };
     instance.deactivate();
 
@@ -47,6 +51,11 @@ pub fn run_inspect(plugin: &Path, id: Option<&str>, json_output: bool) -> Result
             } else {
                 println!("  [{}] {} ({})", status, ext.name, ext.notes);
             }
+        }
+
+        if let Some(err) = &out.activation_error {
+            println!("\n=== Activation ===");
+            println!("  [FAIL] {err}");
         }
 
         println!("\n=== Audio Ports ({}) ===", out.audio_ports.len());

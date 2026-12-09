@@ -11,7 +11,7 @@ Maybe your filter or compressor sounds fine on a `-12 dBFS` test loop in your DA
 
 Even if you *do* know how to measure audio quality, you are stuck juggling three completely different format-specific validators-`clap-validator` for CLAP, `pluginval` for VST3, and `auval` for macOS Audio Units-and **none of them actually measure what your DSP does to audio**. They check whether your binary loads without segfaulting; they will not tell you your `-3 dB` cutoff frequency, unwrapped phase rotation, group delay, THD+N, two-tone intermodulation distortion, ISO 3382 Schroeder RT60 decay, or whether your GUI actually renders.
 
-**`headless-plugin-host` (`hph`)** is a single, zero-DAW command-line tool, regression test runner, printable datasheet generator, and Model Context Protocol (MCP) server for **CLAP (`.clap`)**, **VST3 (`.vst3`)**, and **Audio Unit v2 (`.component`)** plugins.
+**`headless-plugin-host` (`hph`)** is a single, zero-DAW command-line tool, regression test runner, printable datasheet generator, and Model Context Protocol (MCP) server for **CLAP (`.clap`)**, **VST3 (`.vst3`)**, **Audio Unit v2 (`.component`)**, and **LV2 (`.lv2`)** plugins. LV2 is feature-gated and links against system `lilv`; see the [LV2 build instructions](#lv2-support-optional).
 
 ---
 
@@ -19,7 +19,7 @@ Even if you *do* know how to measure audio quality, you are stuck juggling three
 
 | Capability | `clap-validator` | `pluginval` | `auval` | **`hph` (`headless-plugin-host`)** |
 | :--- | :---: | :---: | :---: | :--- |
-| **Plugin Formats** | CLAP only | VST3 / AU / VST2 | AUv2 only (macOS) | **CLAP, VST3, and AUv2** |
+| **Plugin Formats** | CLAP only | VST3 / AU / VST2 | AUv2 only (macOS) | **CLAP, VST3, AUv2, and LV2** |
 | **ABI & Lifecycle Contract Checks** | Yes | Yes | Yes | **Yes (9-point suite + extension probing)** |
 | **Real-Time Heap Allocation Interception** | - | Basic | - | **Yes (`malloc`/`free`/`realloc` audio-thread hook)** |
 | **Denormal / Subnormal CPU Slowdown Ratio** | - | - | - | **Yes (Measures exact CPU slowdown + subnormal leaks)** |
@@ -60,18 +60,40 @@ cd headless-plugin-host
 cargo install --path crates/hph-cli
 ```
 
+#### LV2 Support (Optional)
+LV2 is compiled behind the `lv2` feature and links against the system `lilv` library:
+```bash
+# Windows (vcpkg)
+vcpkg install lilv:x64-windows
+cargo install --path crates/hph-cli --features lv2
+
+# macOS
+brew install lilv pkg-config
+cargo install --path crates/hph-cli --features lv2
+
+# Linux
+sudo apt-get install liblilv-dev pkg-config
+cargo install --path crates/hph-cli --features lv2
+```
+Without the feature, LV2 bundles are rejected as an unsupported format; builds that include the loader but lack `lilv` report a clear `LV2 discovery requires lilv` error. The prebuilt release archives are built without LV2; use the source build above to enable it.
+
 ---
 
 ## How to Use
 
 > [!TIP]
-> Every subcommand accepts `.clap`, `.vst3`, or `.component` (macOS AUv2) bundles and supports `--json` for machine-readable output.
+> Every subcommand accepts `.clap`, `.vst3`, `.component` (macOS AUv2), or `.lv2` bundles and supports `--json` for machine-readable output.
 
 ### 1. Inspect Plugin Topology & Parameters (`hph inspect`)
 ```bash
 hph inspect path/to/MyPlugin.clap
 ```
 Lists all descriptors in the bundle, audio/note ports, parameter IDs/names/ranges/defaults, PDC latency, tail length, and supported extensions.
+
+LV2 bundles may contain multiple plugins; pass `--id` with the plugin URI to select one:
+```bash
+hph inspect path/to/MyPlugin.lv2 --id http://example.org/myplugin
+```
 
 ### 2. Run the 9-Point Engineering Validation Suite (`hph validate`)
 ```bash
@@ -196,6 +218,9 @@ Add `hph` to your client's MCP configuration file (e.g. `.mcp.json`, `claude_des
     suite-file: tests/suite.toml
 ```
 
+> [!NOTE]
+> LV2 is feature-gated and links against system `lilv`. It is validated separately by the manually triggered `LV2 (macOS, Windows & Linux)` workflow (`.github/workflows/lv2.yml`).
+
 ---
 
 ## Workspace Architecture & Contributing
@@ -205,6 +230,8 @@ The repository is organized as a modular Rust workspace:
 - `crates/hph-clap-sys` & `crates/hph-clap` - Pure-Rust CLAP C ABI bindings & host implementation
 - `crates/hph-vst3-sys` & `crates/hph-vst3` - Pure-Rust Steinberg VST3 COM ABI bindings & host implementation
 - `crates/hph-au-sys` & `crates/hph-au` - macOS AudioToolbox / Audio Unit v2 host implementation
+- `crates/hph-lv2-sys` & `crates/hph-lv2` - `lilv` C API bindings & feature-gated LV2 host implementation
+- `crates/hph-lv2-test-plugin` - Live LV2 fixture plugin used by the integration tests
 - `crates/hph-rt-check` - Global allocator wrapper detecting real-time audio thread heap allocations
 - `crates/hph-dsp` - Signal generators, arbitrary-length Bluestein/Radix-2 FFT, 31-band Bode, THD+N, IMD, 9-band ISO 3382 RT60, GCC-PHAT delay, dynamics, stereo, and 4x True-Peak / BS.1770-4 LUFS metering
 - `crates/hph-gui` - Offscreen native window hosting & RGBA PNG capture (Cocoa / Win32 / X11)
@@ -218,6 +245,9 @@ The repository is organized as a modular Rust workspace:
 ### Running Tests
 ```bash
 cargo test --workspace
+
+# LV2 integration tests require system lilv and the lv2 feature:
+cargo test --workspace --features hph-cli/lv2
 ```
 
 Contributions, bug reports, and new DSP measurement modules are welcome. Please ensure `cargo test --workspace` passes before opening a pull request.

@@ -248,29 +248,40 @@ pub fn check_bypass_and_zipper_noise(
                 n_frames,
             );
             let in_bufs = vec![stim.clone(); in_ch];
-            let on_ev = [ProcessEvent::ParamValue {
-                sample_offset: 0,
-                param_id: bp.id,
-                note_id: -1,
-                port_index: -1,
-                channel: -1,
-                key: -1,
-                value: bp.max_value,
-            }];
-            if let Ok((out, _, _)) =
-                process_audio_stream(plugin, &in_bufs, out_ch, n_frames, 256, &on_ev)
-            {
-                let settle = (lat + 128).min(n_frames.saturating_sub(256));
-                let mut max_err_lat = 0.0f64;
-                let mut max_err_zero = 0.0f64;
-                for i in settle..n_frames {
-                    let ref_idx = i.saturating_sub(lat);
-                    let err_lat = (out[0][i] as f64 - stim[ref_idx] as f64).abs();
-                    let err_zero = (out[0][i] as f64 - stim[i] as f64).abs();
-                    max_err_lat = max_err_lat.max(err_lat);
-                    max_err_zero = max_err_zero.max(err_zero);
+            let mut best_null_err: Option<f64> = None;
+            // Bypass polarity differs between formats. LV2 `lv2:enabled` is
+            // active at 1, while other formats commonly bypass at the maximum
+            // value, so measure both ends and keep the better null residual.
+            for candidate in [bp.min_value, bp.max_value] {
+                plugin.reset();
+                let on_ev = [ProcessEvent::ParamValue {
+                    sample_offset: 0,
+                    param_id: bp.id,
+                    note_id: -1,
+                    port_index: -1,
+                    channel: -1,
+                    key: -1,
+                    value: candidate,
+                }];
+                if let Ok((out, _, _)) =
+                    process_audio_stream(plugin, &in_bufs, out_ch, n_frames, 256, &on_ev)
+                {
+                    let settle = (lat + 128).min(n_frames.saturating_sub(256));
+                    let mut max_err_lat = 0.0f64;
+                    let mut max_err_zero = 0.0f64;
+                    for i in settle..n_frames {
+                        let ref_idx = i.saturating_sub(lat);
+                        let err_lat = (out[0][i] as f64 - stim[ref_idx] as f64).abs();
+                        let err_zero = (out[0][i] as f64 - stim[i] as f64).abs();
+                        max_err_lat = max_err_lat.max(err_lat);
+                        max_err_zero = max_err_zero.max(err_zero);
+                    }
+                    let max_null_err = max_err_lat.min(max_err_zero);
+                    best_null_err =
+                        Some(best_null_err.map_or(max_null_err, |best| best.min(max_null_err)));
                 }
-                let max_null_err = max_err_lat.min(max_err_zero);
+            }
+            if let Some(max_null_err) = best_null_err {
                 let null_db = linear_to_db(max_null_err);
                 bypass_detail = format!("Bypass null residual: {null_db:.1} dBFS");
             }

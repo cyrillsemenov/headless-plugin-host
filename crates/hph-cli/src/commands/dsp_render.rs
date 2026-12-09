@@ -101,7 +101,7 @@ pub fn run_render(
     if let Some(key) = note {
         events.push(ProcessEvent::NoteOn {
             sample_offset: 0,
-            port_index: 0,
+            port_index: instance.note_input_port().unwrap_or(0),
             channel: 0,
             key,
             note_id: 1,

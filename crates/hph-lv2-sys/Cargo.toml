@@ -1,0 +1,19 @@
+[package]
+name = "hph-lv2-sys"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = []
+system-lilv = []
+
+[dependencies]
+libc.workspace = true
+
+[build-dependencies]
+pkg-config = "0.3"
+vcpkg = "0.2"
+
+[lints]
+workspace = true

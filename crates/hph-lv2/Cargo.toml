@@ -1,0 +1,20 @@
+[package]
+name = "hph-lv2"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = []
+system-lilv = ["hph-lv2-sys/system-lilv"]
+
+[dependencies]
+hph-core.workspace = true
+hph-lv2-sys.workspace = true
+libc.workspace = true
+
+[dev-dependencies]
+hph-lv2-test-plugin = { path = "../hph-lv2-test-plugin" }
+
+[lints]
+workspace = true

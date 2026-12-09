@@ -15,6 +15,19 @@ pub fn run_benchmarks(
 ) -> HostResult<BenchmarkReport> {
     let descriptor = plugin.descriptor().clone();
     let (in_ch, out_ch) = infer_channel_counts(plugin);
+    let note_on = plugin
+        .note_input_port()
+        .map(|port_index| {
+            vec![ProcessEvent::NoteOn {
+                sample_offset: 0,
+                port_index,
+                channel: 0,
+                key: 60,
+                note_id: 1,
+                velocity: 0.8,
+            }]
+        })
+        .unwrap_or_default();
     let mut dsp_configs = Vec::new();
 
     for &sr in sample_rates {
@@ -29,14 +42,6 @@ pub fn run_benchmarks(
             );
             let in_bufs = vec![stim; in_ch];
             let mut out_bufs = vec![vec![0.0f32; blk]; out_ch];
-            let note_on = [ProcessEvent::NoteOn {
-                sample_offset: 0,
-                port_index: 0,
-                channel: 0,
-                key: 60,
-                note_id: 1,
-                velocity: 0.8,
-            }];
 
             plugin.activate(sr, 1, blk as u32)?;
             plugin.start_processing()?;
@@ -47,7 +52,7 @@ pub fn run_benchmarks(
                 let in_slices: Vec<&[f32]> = in_bufs.iter().map(|c| c.as_slice()).collect();
                 let mut out_slices: Vec<&mut [f32]> =
                     out_bufs.iter_mut().map(|c| c.as_mut_slice()).collect();
-                let mut out_ev = Vec::new();
+                let mut out_ev = Vec::with_capacity(8);
                 let mut pb = AudioProcessBuffers {
                     inputs: &in_slices,
                     outputs: &mut out_slices,
@@ -65,7 +70,7 @@ pub fn run_benchmarks(
                 let in_slices: Vec<&[f32]> = in_bufs.iter().map(|c| c.as_slice()).collect();
                 let mut out_slices: Vec<&mut [f32]> =
                     out_bufs.iter_mut().map(|c| c.as_mut_slice()).collect();
-                let mut out_ev = Vec::new();
+                let mut out_ev = Vec::with_capacity(8);
                 let mut pb = AudioProcessBuffers {
                     inputs: &in_slices,
                     outputs: &mut out_slices,
