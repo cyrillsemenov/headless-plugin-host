@@ -17,7 +17,6 @@ libc.workspace = true
 objc2.workspace = true
 objc2-foundation.workspace = true
 objc2-app-kit.workspace = true
-core-foundation.workspace = true
 
 [lints]
 workspace = true
