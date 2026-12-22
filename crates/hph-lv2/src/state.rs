@@ -392,9 +392,9 @@ unsafe extern "C" fn store_cb(
     size: usize,
     type_: u32,
     flags: u32,
-) -> Lv2StateStatus {
+) -> u32 {
     if handle.is_null() {
-        return Lv2StateStatus::ErrUnknown;
+        return Lv2StateStatus::ErrUnknown as u32;
     }
     let context = unsafe { &mut *(handle as *mut SaveContext) };
     let features = unsafe { &*context.features };
@@ -402,34 +402,34 @@ unsafe extern "C" fn store_cb(
 
     if size > limits.max_value_bytes {
         context.failed = Some("LV2 state property exceeds the host size limit".into());
-        return Lv2StateStatus::ErrNoSpace;
+        return Lv2StateStatus::ErrNoSpace as u32;
     }
     if size != 0 && value.is_null() {
         context.failed = Some("LV2 state property has a null value pointer".into());
-        return Lv2StateStatus::ErrUnknown;
+        return Lv2StateStatus::ErrUnknown as u32;
     }
 
     let Some(key) = features.urid_unmap(key) else {
         context.failed = Some(format!("LV2 state key URID {key} is not mapped"));
-        return Lv2StateStatus::ErrUnknown;
+        return Lv2StateStatus::ErrUnknown as u32;
     };
     let Some(type_uri) = features.urid_unmap(type_) else {
         context.failed = Some(format!("LV2 state type URID {type_} is not mapped"));
-        return Lv2StateStatus::ErrUnknown;
+        return Lv2StateStatus::ErrUnknown as u32;
     };
 
     if context.properties.len() >= limits.max_properties {
         context.failed = Some("LV2 state has too many properties".into());
-        return Lv2StateStatus::ErrNoSpace;
+        return Lv2StateStatus::ErrNoSpace as u32;
     }
     let name_bytes = key.len() + type_uri.len();
     let Some(path_bytes) = context.path_bytes.checked_add(name_bytes) else {
         context.failed = Some("LV2 state property paths exceed the host limit".into());
-        return Lv2StateStatus::ErrNoSpace;
+        return Lv2StateStatus::ErrNoSpace as u32;
     };
     if path_bytes > limits.max_path_bytes {
         context.failed = Some("LV2 state property paths exceed the host limit".into());
-        return Lv2StateStatus::ErrNoSpace;
+        return Lv2StateStatus::ErrNoSpace as u32;
     }
     let Some(total_bytes) = context
         .total_bytes
@@ -437,11 +437,11 @@ unsafe extern "C" fn store_cb(
         .and_then(|total| total.checked_add(name_bytes))
     else {
         context.failed = Some("LV2 state properties exceed the host limit".into());
-        return Lv2StateStatus::ErrNoSpace;
+        return Lv2StateStatus::ErrNoSpace as u32;
     };
     if total_bytes > limits.max_total_bytes {
         context.failed = Some("LV2 state properties exceed the host limit".into());
-        return Lv2StateStatus::ErrNoSpace;
+        return Lv2StateStatus::ErrNoSpace as u32;
     }
     context.path_bytes = path_bytes;
     context.total_bytes = total_bytes;
@@ -458,7 +458,7 @@ unsafe extern "C" fn store_cb(
         flags,
         value,
     });
-    Lv2StateStatus::Success
+    Lv2StateStatus::Success as u32
 }
 
 struct RetrieveEntry {
@@ -483,25 +483,35 @@ unsafe extern "C" fn retrieve_cb(
         return std::ptr::null();
     }
     let context = unsafe { &mut *(handle as *mut RestoreContext) };
-    if size.is_null() || type_.is_null() || flags.is_null() {
-        context.failed = Some("LV2 state retrieve callback received null outputs".into());
-        return std::ptr::null();
-    }
 
+    // Per `lv2/state/state.h`, `type` and `flags` (and defensively `size`)
+    // are optional output pointers and may be NULL.
     match context.entries.get(&key) {
         Some(entry) => {
             unsafe {
-                *size = entry.value.len();
-                *type_ = entry.type_urid;
-                *flags = entry.flags;
+                if !size.is_null() {
+                    *size = entry.value.len();
+                }
+                if !type_.is_null() {
+                    *type_ = entry.type_urid;
+                }
+                if !flags.is_null() {
+                    *flags = entry.flags;
+                }
             }
             entry.value.as_ptr() as *const c_void
         }
         None => {
             unsafe {
-                *size = 0;
-                *type_ = 0;
-                *flags = 0;
+                if !size.is_null() {
+                    *size = 0;
+                }
+                if !type_.is_null() {
+                    *type_ = 0;
+                }
+                if !flags.is_null() {
+                    *flags = 0;
+                }
             }
             std::ptr::null()
         }
@@ -539,7 +549,7 @@ pub(crate) fn save(
     if let Some(error) = context.failed {
         return Err(HostError::StateError(error));
     }
-    if status != Lv2StateStatus::Success {
+    if status != Lv2StateStatus::Success as u32 {
         return Err(status_error(status));
     }
 
@@ -621,14 +631,19 @@ pub(crate) fn restore(
     if let Some(error) = context.failed {
         return Err(HostError::StateError(error));
     }
-    if status != Lv2StateStatus::Success {
+    if status != Lv2StateStatus::Success as u32 {
         return Err(status_error(status));
     }
     Ok(())
 }
 
-fn status_error(status: Lv2StateStatus) -> HostError {
-    HostError::StateError(format!("LV2 state callback failed: {status:?}"))
+fn status_error(status: u32) -> HostError {
+    match Lv2StateStatus::from_raw(status) {
+        Some(known) => HostError::StateError(format!("LV2 state callback failed: {known:?}")),
+        None => HostError::StateError(format!(
+            "LV2 state callback failed with unknown status code {status}"
+        )),
+    }
 }
 
 fn collect_files(root: &Path) -> HostResult<Vec<StateFile>> {
@@ -912,12 +927,12 @@ mod tests {
         handle: Lv2StateHandle,
         _flags: u32,
         features: *const *const Lv2Feature,
-    ) -> Lv2StateStatus {
+    ) -> u32 {
         let Some(key) = (unsafe { map_uri(features, KEY_URI) }) else {
-            return Lv2StateStatus::ErrNoFeature;
+            return Lv2StateStatus::ErrNoFeature as u32;
         };
         let Some(type_) = (unsafe { map_uri(features, TYPE_URI) }) else {
-            return Lv2StateStatus::ErrNoFeature;
+            return Lv2StateStatus::ErrNoFeature as u32;
         };
         let value = b"hello\0";
         unsafe {
@@ -938,48 +953,48 @@ mod tests {
         handle: Lv2StateHandle,
         _flags: u32,
         features: *const *const Lv2Feature,
-    ) -> Lv2StateStatus {
+    ) -> u32 {
         let Some(key) = (unsafe { map_uri(features, FILE_KEY_URI) }) else {
-            return Lv2StateStatus::ErrNoFeature;
+            return Lv2StateStatus::ErrNoFeature as u32;
         };
         let Some(path_type) = (unsafe { map_uri(features, uri::LV2_ATOM_PATH) }) else {
-            return Lv2StateStatus::ErrNoFeature;
+            return Lv2StateStatus::ErrNoFeature as u32;
         };
         let Some(make_data) = (unsafe { feature_data(features, uri::LV2_STATE_MAKE_PATH) }) else {
-            return Lv2StateStatus::ErrNoFeature;
+            return Lv2StateStatus::ErrNoFeature as u32;
         };
         let Some(map_data) = (unsafe { feature_data(features, uri::LV2_STATE_MAP_PATH) }) else {
-            return Lv2StateStatus::ErrNoFeature;
+            return Lv2StateStatus::ErrNoFeature as u32;
         };
 
         let make = unsafe { &*(make_data as *const Lv2StateMakePath) };
         let Some(make_fn) = make.path else {
-            return Lv2StateStatus::ErrNoFeature;
+            return Lv2StateStatus::ErrNoFeature as u32;
         };
         let map = unsafe { &*(map_data as *const Lv2StateMapPath) };
         let Some(abstract_fn) = map.abstract_path else {
-            return Lv2StateStatus::ErrNoFeature;
+            return Lv2StateStatus::ErrNoFeature as u32;
         };
 
         let Ok(requested) = CString::new("note.txt") else {
-            return Lv2StateStatus::ErrUnknown;
+            return Lv2StateStatus::ErrUnknown as u32;
         };
         let absolute = unsafe { make_fn(make.handle, requested.as_ptr()) };
         if absolute.is_null() {
-            return Lv2StateStatus::ErrUnknown;
+            return Lv2StateStatus::ErrUnknown as u32;
         }
         let absolute_path = unsafe { CStr::from_ptr(absolute) }
             .to_string_lossy()
             .into_owned();
         if std::fs::write(&absolute_path, b"file-data").is_err() {
             unsafe { free_path(features, absolute) };
-            return Lv2StateStatus::ErrUnknown;
+            return Lv2StateStatus::ErrUnknown as u32;
         }
 
         let abstract_ptr = unsafe { abstract_fn(map.handle, absolute) };
         if abstract_ptr.is_null() {
             unsafe { free_path(features, absolute) };
-            return Lv2StateStatus::ErrUnknown;
+            return Lv2StateStatus::ErrUnknown as u32;
         }
         let abstract_value = unsafe { CStr::from_ptr(abstract_ptr) }.to_bytes_with_nul();
         let status = unsafe {
@@ -1016,12 +1031,12 @@ mod tests {
         handle: Lv2StateHandle,
         _flags: u32,
         features: *const *const Lv2Feature,
-    ) -> Lv2StateStatus {
+    ) -> u32 {
         let Some(key) = (unsafe { map_uri(features, FILE_KEY_URI) }) else {
-            return Lv2StateStatus::ErrNoFeature;
+            return Lv2StateStatus::ErrNoFeature as u32;
         };
         let Some(path_type) = (unsafe { map_uri(features, uri::LV2_ATOM_PATH) }) else {
-            return Lv2StateStatus::ErrNoFeature;
+            return Lv2StateStatus::ErrNoFeature as u32;
         };
 
         let outside = std::env::temp_dir().join("hph-outside-state-file");
@@ -1051,14 +1066,14 @@ mod tests {
         handle: Lv2StateHandle,
         _flags: u32,
         features: *const *const Lv2Feature,
-    ) -> Lv2StateStatus {
+    ) -> u32 {
         if instance.is_null() {
-            return Lv2StateStatus::ErrUnknown;
+            return Lv2StateStatus::ErrUnknown as u32;
         }
         let probe = unsafe { &mut *(instance as *mut RestoreProbe) };
 
         let Some(key) = (unsafe { map_uri(features, KEY_URI) }) else {
-            return Lv2StateStatus::ErrNoFeature;
+            return Lv2StateStatus::ErrNoFeature as u32;
         };
         let mut size = 0usize;
         let mut type_ = 0u32;
@@ -1069,7 +1084,7 @@ mod tests {
         }
 
         let Some(file_key) = (unsafe { map_uri(features, FILE_KEY_URI) }) else {
-            return Lv2StateStatus::ErrNoFeature;
+            return Lv2StateStatus::ErrNoFeature as u32;
         };
         let mut file_size = 0usize;
         let mut file_type = 0u32;
@@ -1092,7 +1107,97 @@ mod tests {
             }
         }
 
-        Lv2StateStatus::Success
+        Lv2StateStatus::Success as u32
+    }
+
+    unsafe extern "C" fn restore_with_null_out_ptrs(
+        instance: Lv2Handle,
+        retrieve: Lv2StateRetrieveFn,
+        handle: Lv2StateHandle,
+        _flags: u32,
+        features: *const *const Lv2Feature,
+    ) -> u32 {
+        if instance.is_null() {
+            return Lv2StateStatus::ErrUnknown as u32;
+        }
+        let probe = unsafe { &mut *(instance as *mut RestoreProbe) };
+        let Some(key) = (unsafe { map_uri(features, KEY_URI) }) else {
+            return Lv2StateStatus::ErrNoFeature as u32;
+        };
+        let mut size = 0usize;
+        let value = unsafe {
+            retrieve(
+                handle,
+                key,
+                &mut size,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
+        if !value.is_null() && size > 0 {
+            probe.value = unsafe { std::slice::from_raw_parts(value as *const u8, size) }.to_vec();
+        }
+        Lv2StateStatus::Success as u32
+    }
+
+    unsafe extern "C" fn restore_unknown_status(
+        _instance: Lv2Handle,
+        _retrieve: Lv2StateRetrieveFn,
+        _handle: Lv2StateHandle,
+        _flags: u32,
+        _features: *const *const Lv2Feature,
+    ) -> u32 {
+        0xDEAD_BEEF
+    }
+
+    #[test]
+    fn restore_allows_null_type_and_flags_in_retrieve() -> HostResult<()> {
+        let save_features = HostFeatures::new(512, 32 * 1024)?;
+        let save_iface = Lv2StateInterface {
+            save: Some(save_value),
+            restore: None,
+        };
+        let blob = save(&save_iface, std::ptr::null_mut(), &save_features)?;
+
+        let restore_features = HostFeatures::new(512, 32 * 1024)?;
+        let restore_iface = Lv2StateInterface {
+            save: None,
+            restore: Some(restore_with_null_out_ptrs),
+        };
+        let mut probe = RestoreProbe::default();
+        restore(
+            &restore_iface,
+            (&mut probe as *mut RestoreProbe).cast(),
+            &restore_features,
+            &blob,
+        )?;
+        assert_eq!(probe.value, b"hello\0");
+        Ok(())
+    }
+
+    #[test]
+    fn restore_handles_unknown_status_code_without_ub() -> HostResult<()> {
+        let save_features = HostFeatures::new(512, 32 * 1024)?;
+        let save_iface = Lv2StateInterface {
+            save: Some(save_value),
+            restore: None,
+        };
+        let blob = save(&save_iface, std::ptr::null_mut(), &save_features)?;
+
+        let restore_features = HostFeatures::new(512, 32 * 1024)?;
+        let restore_iface = Lv2StateInterface {
+            save: None,
+            restore: Some(restore_unknown_status),
+        };
+        let err = restore(
+            &restore_iface,
+            std::ptr::null_mut(),
+            &restore_features,
+            &blob,
+        )
+        .unwrap_err();
+        assert!(matches!(err, HostError::StateError(msg) if msg.contains("unknown status code")));
+        Ok(())
     }
 
     #[test]

@@ -38,6 +38,7 @@ const FRAME_TIME_UNIT: u32 = 0;
 /// from the start; any remaining tail is left untouched.
 ///
 /// Returns the number of bytes occupied by the sequence.
+#[cfg(test)]
 pub(crate) fn write_sequence(
     buffer: &mut [u8],
     sequence_type: u32,
@@ -180,6 +181,25 @@ pub(crate) fn write_sequence_window(
 /// Type of the atom stored at the start of an LV2 port buffer.
 pub(crate) fn atom_type(data: &[u8]) -> Option<u32> {
     read_u32(data, 4)
+}
+
+/// Prepare an output `atom:AtomPort` buffer before `LV2_Descriptor::run()`.
+///
+/// Per the LV2 Atom specification, the host must set `atom.size` to the
+/// available payload capacity (`buffer.len() - sizeof(LV2_Atom)`) and
+/// `atom.type` to `atom:Chunk` (or `0`) so plugins using `lv2_atom_forge` know
+/// how many bytes they may write into the port buffer.
+pub(crate) fn write_output_capacity(buffer: &mut [u8], chunk_type: u32) -> HostResult<()> {
+    if buffer.len() < ATOM_HEADER_BYTES {
+        return Err(HostError::ProcessError(
+            "LV2 atom output buffer is too small".into(),
+        ));
+    }
+    let capacity = u32::try_from(buffer.len() - ATOM_HEADER_BYTES)
+        .map_err(|_| HostError::ProcessError("LV2 atom output buffer is too large".into()))?;
+    put_u32(buffer, 0, capacity);
+    put_u32(buffer, 4, chunk_type);
+    Ok(())
 }
 
 /// Decode an `atom:Sequence` into MIDI events on `midi_port`.

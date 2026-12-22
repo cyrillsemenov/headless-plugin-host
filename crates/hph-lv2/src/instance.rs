@@ -359,6 +359,7 @@ pub struct Lv2PluginInstance {
     atom_input_buffers: Vec<AtomBuffer>,
     atom_output_buffers: Vec<AtomBuffer>,
     atom_sequence_urid: u32,
+    atom_chunk_urid: u32,
     midi_event_urid: u32,
     silence: Vec<f32>,
 }
@@ -414,6 +415,7 @@ impl Lv2PluginInstance {
             atom_input_buffers: Vec::new(),
             atom_output_buffers: Vec::new(),
             atom_sequence_urid: 0,
+            atom_chunk_urid: 0,
             midi_event_urid: 0,
             silence: Vec::new(),
         }
@@ -587,23 +589,15 @@ impl Lv2PluginInstance {
         Ok(())
     }
 
-    /// Clear atom outputs before `run()` so plugins can append to a valid
-    /// empty sequence when they do not overwrite the buffer wholesale.
-    /// Non-sequence outputs are zeroed; their contents are not decoded.
-    fn prepare_atom_outputs(&mut self, frames: u32) -> HostResult<()> {
-        for (slot, binding) in self.atom_outputs.iter().enumerate() {
-            if !binding.is_sequence {
-                self.atom_output_buffers[slot].as_bytes_mut().fill(0);
-                continue;
-            }
-            let port = Self::atom_port_index(binding)?;
-            events::write_sequence(
+    /// Prepare output atom buffers before `run()` per the LV2 Atom spec:
+    /// set `atom.size` to the available payload capacity (`buf.len() - 8`)
+    /// and `atom.type` to `atom:Chunk`. Plugins using `lv2_atom_forge` read
+    /// `out->atom.size` to determine how many bytes they may write.
+    fn prepare_atom_outputs(&mut self) -> HostResult<()> {
+        for slot in 0..self.atom_outputs.len() {
+            events::write_output_capacity(
                 self.atom_output_buffers[slot].as_bytes_mut(),
-                self.atom_sequence_urid,
-                self.midi_event_urid,
-                port,
-                frames,
-                &[],
+                self.atom_chunk_urid,
             )?;
         }
         Ok(())
@@ -825,13 +819,14 @@ impl PluginInstance for Lv2PluginInstance {
             self.instantiated_max_frames = requested_max;
         }
 
-        let (sequence_urid, midi_event_urid) = {
+        let (sequence_urid, chunk_urid, midi_event_urid) = {
             let live = self
                 .live
                 .as_ref()
                 .ok_or_else(|| HostError::InitError("LV2 instance was not created".into()))?;
             (
                 live.features().urid_map(uri::LV2_ATOM_SEQUENCE)?,
+                live.features().urid_map(uri::LV2_ATOM_CHUNK)?,
                 live.features().urid_map(uri::LV2_MIDI_EVENT)?,
             )
         };
@@ -843,6 +838,7 @@ impl PluginInstance for Lv2PluginInstance {
         self.latency = self.latency_port.map(|_| 0);
         self.cv_buffers = vec![vec![0.0f32; self.max_frames]; self.cv_ports.len()];
         self.atom_sequence_urid = sequence_urid;
+        self.atom_chunk_urid = chunk_urid;
         self.midi_event_urid = midi_event_urid;
         self.atom_input_buffers = atom_input_lengths
             .into_iter()
@@ -894,6 +890,7 @@ impl PluginInstance for Lv2PluginInstance {
         self.atom_input_buffers.clear();
         self.atom_output_buffers.clear();
         self.atom_sequence_urid = 0;
+        self.atom_chunk_urid = 0;
         self.midi_event_urid = 0;
         self.activated = false;
     }
@@ -985,7 +982,7 @@ impl PluginInstance for Lv2PluginInstance {
                 frames as u32,
                 in_events,
             )?;
-            self.prepare_atom_outputs(seg_len as u32)?;
+            self.prepare_atom_outputs()?;
 
             {
                 let live = self.live.as_ref().ok_or_else(|| {
@@ -1347,6 +1344,7 @@ mod tests {
             .map(|_| AtomBuffer::new(256))
             .collect();
         inst.atom_sequence_urid = 7;
+        inst.atom_chunk_urid = 5;
         inst.midi_event_urid = 11;
         inst
     }
@@ -1867,6 +1865,7 @@ mod tests {
         port.atom_buffer_types = vec![uri::LV2_ATOM_SEQUENCE.into()];
         let mut inst = build_instance(None, vec![port]);
         inst.atom_sequence_urid = 7;
+        inst.atom_chunk_urid = 5;
         inst.midi_event_urid = 11;
         inst.atom_input_buffers = inst
             .atom_inputs
@@ -1890,28 +1889,27 @@ mod tests {
     }
 
     #[test]
-    fn prepare_atom_outputs_writes_empty_sequences_and_zeroes_other_ports() {
+    fn prepare_atom_outputs_sets_capacity_and_chunk_type() {
         let mut inst = atom_instance();
 
-        inst.prepare_atom_outputs(64).unwrap();
+        inst.prepare_atom_outputs().unwrap();
 
-        let midi_slot = slot_of(&inst.atom_outputs, 5);
+        for index in [5u32, 6u32] {
+            let slot = slot_of(&inst.atom_outputs, index);
+            let bytes = inst.atom_output_buffers[slot].as_bytes();
+            let capacity = u32::from_ne_bytes(bytes[0..4].try_into().unwrap()) as usize;
+            let ty = u32::from_ne_bytes(bytes[4..8].try_into().unwrap());
+            assert_eq!(
+                capacity,
+                bytes.len() - std::mem::size_of::<hph_lv2_sys::Lv2Atom>()
+            );
+            assert_eq!(ty, inst.atom_chunk_urid);
+        }
+
+        // Untouched capacity-initialized output ports should yield no events.
         let mut decoded = Vec::new();
-        events::read_sequence(
-            inst.atom_output_buffers[midi_slot].as_bytes(),
-            inst.atom_sequence_urid,
-            inst.midi_event_urid,
-            5,
-            &mut decoded,
-        )
-        .unwrap();
+        inst.read_atom_outputs(&mut decoded).unwrap();
         assert!(decoded.is_empty());
-
-        let chunk_slot = slot_of(&inst.atom_outputs, 6);
-        assert!(inst.atom_output_buffers[chunk_slot]
-            .as_bytes()
-            .iter()
-            .all(|&byte| byte == 0));
     }
 
     #[test]
@@ -1950,6 +1948,7 @@ mod tests {
         port.atom_buffer_types = vec![uri::LV2_ATOM_SEQUENCE.into()];
         let mut inst = build_instance(None, vec![port]);
         inst.atom_sequence_urid = 7;
+        inst.atom_chunk_urid = 5;
         inst.midi_event_urid = 11;
         inst.atom_output_buffers = inst
             .atom_outputs

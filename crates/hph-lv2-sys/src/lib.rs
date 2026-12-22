@@ -213,6 +213,10 @@ pub const LV2_STATE_IS_PORTABLE: u32 = 1 << 1;
 pub const LV2_STATE_IS_NATIVE: u32 = 1 << 2;
 
 /// ABI mirror of `LV2_State_Status` from `lv2/state/state.h`.
+///
+/// FFI callbacks pass and return raw `u32` values rather than this Rust enum
+/// directly so an out-of-range status code from a third-party plugin cannot
+/// trigger undefined behavior.
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Lv2StateStatus {
@@ -225,6 +229,21 @@ pub enum Lv2StateStatus {
     ErrNoSpace = 6,
 }
 
+impl Lv2StateStatus {
+    pub const fn from_raw(raw: u32) -> Option<Self> {
+        match raw {
+            0 => Some(Self::Success),
+            1 => Some(Self::ErrUnknown),
+            2 => Some(Self::ErrBadType),
+            3 => Some(Self::ErrBadFlags),
+            4 => Some(Self::ErrNoFeature),
+            5 => Some(Self::ErrNoProperty),
+            6 => Some(Self::ErrNoSpace),
+            _ => None,
+        }
+    }
+}
+
 /// ABI mirror of `LV2_State_Store_Function` from `lv2/state/state.h`.
 pub type Lv2StateStoreFn = unsafe extern "C" fn(
     handle: Lv2StateHandle,
@@ -233,7 +252,7 @@ pub type Lv2StateStoreFn = unsafe extern "C" fn(
     size: size_t,
     type_: u32,
     flags: u32,
-) -> Lv2StateStatus;
+) -> u32;
 
 /// ABI mirror of `LV2_State_Retrieve_Function` from `lv2/state/state.h`.
 pub type Lv2StateRetrieveFn = unsafe extern "C" fn(
@@ -251,7 +270,7 @@ pub type Lv2StateSaveFn = unsafe extern "C" fn(
     handle: Lv2StateHandle,
     flags: u32,
     features: *const *const Lv2Feature,
-) -> Lv2StateStatus;
+) -> u32;
 
 /// ABI mirror of `LV2_State_Interface.restore` from `lv2/state/state.h`.
 pub type Lv2StateRestoreFn = unsafe extern "C" fn(
@@ -260,7 +279,7 @@ pub type Lv2StateRestoreFn = unsafe extern "C" fn(
     handle: Lv2StateHandle,
     flags: u32,
     features: *const *const Lv2Feature,
-) -> Lv2StateStatus;
+) -> u32;
 
 /// ABI mirror of `LV2_State_Interface` from `lv2/state/state.h`.
 #[repr(C)]
@@ -478,6 +497,13 @@ mod tests {
         assert_eq!(Lv2StateStatus::ErrNoFeature as u32, 4);
         assert_eq!(Lv2StateStatus::ErrNoProperty as u32, 5);
         assert_eq!(Lv2StateStatus::ErrNoSpace as u32, 6);
+        assert_eq!(Lv2StateStatus::from_raw(0), Some(Lv2StateStatus::Success));
+        assert_eq!(
+            Lv2StateStatus::from_raw(6),
+            Some(Lv2StateStatus::ErrNoSpace)
+        );
+        assert_eq!(Lv2StateStatus::from_raw(7), None);
+        assert_eq!(Lv2StateStatus::from_raw(u32::MAX), None);
     }
 
     #[test]

@@ -46,6 +46,8 @@ const GAIN_FILE_KEY_URI: &[u8] = b"http://hph.example.org/lv2/state#gainFile\0";
 const ATOM_FLOAT_URI: &[u8] = b"http://lv2plug.in/ns/ext/atom#Float\0";
 const ATOM_INT_URI: &[u8] = b"http://lv2plug.in/ns/ext/atom#Int\0";
 const ATOM_PATH_URI: &[u8] = b"http://lv2plug.in/ns/ext/atom#Path\0";
+const ATOM_CHUNK_URI: &[u8] = b"http://lv2plug.in/ns/ext/atom#Chunk\0";
+const ATOM_SEQUENCE_URI: &[u8] = b"http://lv2plug.in/ns/ext/atom#Sequence\0";
 const GAIN_FILE_NAME: &[u8] = b"gain.txt\0";
 const STATE_FLAGS: u32 = LV2_STATE_IS_POD | LV2_STATE_IS_PORTABLE;
 const DEFAULT_GAIN: f32 = 0.5;
@@ -72,6 +74,8 @@ struct PluginState {
     /// Host-advertised `bufs:sequenceSize`; the maximum atom/event buffer size
     /// the host allocated for this instance.
     sequence_size: usize,
+    atom_chunk_urid: u32,
+    atom_sequence_urid: u32,
     activated: bool,
     saved_gain: Option<f32>,
     bundle_path: Option<std::path::PathBuf>,
@@ -79,13 +83,21 @@ struct PluginState {
 
 /// Copy the input atom sequence buffer to the output buffer.
 ///
-/// The host prepares both ports with valid `atom:Sequence` headers, so echoing
-/// the complete atom preserves event timestamps, payload types, and alignment.
+/// Per the LV2 AtomPort spec, the host initializes the output buffer header
+/// with `atom.size = available_capacity` (bytes after `LV2_Atom`) and
+/// `atom.type = atom:Chunk` (or `0`). Checking that capacity here verifies the
+/// host contract that `lv2_atom_forge_set_buffer` relies on.
 ///
 /// # Safety
 /// `input` and `output` must each point to at least `max_bytes` readable and
 /// writable bytes respectively, and the buffers must not overlap.
-unsafe fn echo_atom_sequence(input: *const u8, output: *mut u8, max_bytes: usize) {
+unsafe fn echo_atom_sequence(
+    input: *const u8,
+    output: *mut u8,
+    max_bytes: usize,
+    atom_chunk_urid: u32,
+    atom_sequence_urid: u32,
+) {
     if input.is_null() || output.is_null() || input == output {
         return;
     }
@@ -99,8 +111,13 @@ unsafe fn echo_atom_sequence(input: *const u8, output: *mut u8, max_bytes: usize
     }
 
     let input_type = std::ptr::read_unaligned(input.add(4) as *const u32);
+    if input_type == 0 || input_type != atom_sequence_urid {
+        return;
+    }
+
+    let output_capacity = std::ptr::read_unaligned(output as *const u32) as usize;
     let output_type = std::ptr::read_unaligned(output.add(4) as *const u32);
-    if input_type == 0 || input_type != output_type {
+    if output_capacity < atom_size || (output_type != 0 && output_type != atom_chunk_urid) {
         return;
     }
 
@@ -345,17 +362,17 @@ unsafe extern "C" fn state_save(
     handle: *mut c_void,
     _flags: u32,
     features: *const *const Lv2Feature,
-) -> Lv2StateStatus {
+) -> u32 {
     if instance.is_null() {
-        return Lv2StateStatus::ErrUnknown;
+        return Lv2StateStatus::ErrUnknown as u32;
     }
     let state = &mut *(instance as *mut PluginState);
 
     let Some(gain_key) = map_uri(features, GAIN_KEY_URI) else {
-        return Lv2StateStatus::ErrNoFeature;
+        return Lv2StateStatus::ErrNoFeature as u32;
     };
     let Some(atom_float) = map_uri(features, ATOM_FLOAT_URI) else {
-        return Lv2StateStatus::ErrNoFeature;
+        return Lv2StateStatus::ErrNoFeature as u32;
     };
 
     let gain = match state.saved_gain {
@@ -371,7 +388,7 @@ unsafe extern "C" fn state_save(
         atom_float,
         STATE_FLAGS,
     );
-    if status != Lv2StateStatus::Success {
+    if status != Lv2StateStatus::Success as u32 {
         return status;
     }
 
@@ -388,38 +405,38 @@ unsafe extern "C" fn state_save(
         _ => None,
     };
     let Some((make_data, map_data)) = path_features else {
-        return Lv2StateStatus::Success;
+        return Lv2StateStatus::Success as u32;
     };
     let Some(file_key) = map_uri(features, GAIN_FILE_KEY_URI) else {
-        return Lv2StateStatus::ErrNoFeature;
+        return Lv2StateStatus::ErrNoFeature as u32;
     };
     let Some(atom_path) = map_uri(features, ATOM_PATH_URI) else {
-        return Lv2StateStatus::ErrNoFeature;
+        return Lv2StateStatus::ErrNoFeature as u32;
     };
 
     let make = &*(make_data as *const Lv2StateMakePath);
     let map = &*(map_data as *const Lv2StateMapPath);
     let (Some(make_fn), Some(abstract_fn)) = (make.path, map.abstract_path) else {
-        return Lv2StateStatus::ErrNoFeature;
+        return Lv2StateStatus::ErrNoFeature as u32;
     };
     if make.handle.is_null() || map.handle.is_null() {
-        return Lv2StateStatus::ErrNoFeature;
+        return Lv2StateStatus::ErrNoFeature as u32;
     }
 
     let absolute = make_fn(make.handle, GAIN_FILE_NAME.as_ptr() as *const c_char);
     if absolute.is_null() {
-        return Lv2StateStatus::ErrUnknown;
+        return Lv2StateStatus::ErrUnknown as u32;
     }
     let absolute_path = CStr::from_ptr(absolute).to_string_lossy().into_owned();
     if std::fs::write(&absolute_path, gain_bytes).is_err() {
         free_path(features, absolute);
-        return Lv2StateStatus::ErrUnknown;
+        return Lv2StateStatus::ErrUnknown as u32;
     }
 
     let abstract_path = abstract_fn(map.handle, absolute);
     if abstract_path.is_null() {
         free_path(features, absolute);
-        return Lv2StateStatus::ErrUnknown;
+        return Lv2StateStatus::ErrUnknown as u32;
     }
     let path_value = CStr::from_ptr(abstract_path).to_bytes_with_nul();
     let status = store(
@@ -446,30 +463,30 @@ unsafe extern "C" fn state_restore(
     handle: *mut c_void,
     _flags: u32,
     features: *const *const Lv2Feature,
-) -> Lv2StateStatus {
+) -> u32 {
     if instance.is_null() {
-        return Lv2StateStatus::ErrUnknown;
+        return Lv2StateStatus::ErrUnknown as u32;
     }
     let state = &mut *(instance as *mut PluginState);
 
     if let Some(gain) = gain_from_state_file(features, retrieve, handle) {
         state.saved_gain = Some(gain);
-        return Lv2StateStatus::Success;
+        return Lv2StateStatus::Success as u32;
     }
 
     let Some(gain_key) = map_uri(features, GAIN_KEY_URI) else {
-        return Lv2StateStatus::ErrNoFeature;
+        return Lv2StateStatus::ErrNoFeature as u32;
     };
     let Some(atom_float) = map_uri(features, ATOM_FLOAT_URI) else {
-        return Lv2StateStatus::ErrNoFeature;
+        return Lv2StateStatus::ErrNoFeature as u32;
     };
     let (value, size, type_) = retrieve_value(retrieve, handle, gain_key);
     if value.is_null() || size != 4 || type_ != atom_float {
-        return Lv2StateStatus::ErrNoProperty;
+        return Lv2StateStatus::ErrNoProperty as u32;
     }
     let bytes = std::slice::from_raw_parts(value as *const u8, 4);
     state.saved_gain = Some(f32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]));
-    Lv2StateStatus::Success
+    Lv2StateStatus::Success as u32
 }
 
 /// Read an `atom:Int` instance option from the host's `opts:options` feature.
@@ -594,6 +611,12 @@ unsafe extern "C" fn instantiate(
     let Some(sequence_size) = host_sequence_size(features) else {
         return std::ptr::null_mut();
     };
+    let Some(atom_chunk_urid) = map_uri(features, ATOM_CHUNK_URI) else {
+        return std::ptr::null_mut();
+    };
+    let Some(atom_sequence_urid) = map_uri(features, ATOM_SEQUENCE_URI) else {
+        return std::ptr::null_mut();
+    };
     let bundle_path = if bundle_path.is_null() {
         None
     } else {
@@ -618,6 +641,8 @@ unsafe extern "C" fn instantiate(
         midi_out: std::ptr::null_mut(),
         max_block_frames,
         sequence_size,
+        atom_chunk_urid,
+        atom_sequence_urid,
         activated: false,
         saved_gain: None,
         bundle_path,
@@ -739,7 +764,13 @@ unsafe extern "C" fn run(handle: Lv2Handle, sample_count: u32) {
     let frames = sample_count as usize;
     apply_gain_channel(state.input, state.output, frames, gain);
     apply_gain_channel(state.input_right, state.output_right, frames, gain);
-    echo_atom_sequence(state.midi_in, state.midi_out, state.sequence_size);
+    echo_atom_sequence(
+        state.midi_in,
+        state.midi_out,
+        state.sequence_size,
+        state.atom_chunk_urid,
+        state.atom_sequence_urid,
+    );
 }
 
 /// # Safety
