@@ -8,15 +8,15 @@ license.workspace = true
 hph-core.workspace = true
 png.workspace = true
 serde.workspace = true
-anyhow.workspace = true
 thiserror.workspace = true
+
+[target.'cfg(unix)'.dependencies]
 libc.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2.workspace = true
 objc2-foundation.workspace = true
 objc2-app-kit.workspace = true
-core-graphics.workspace = true
 core-foundation.workspace = true
 
 [lints]
