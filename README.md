@@ -25,11 +25,13 @@ Even if you *do* know how to measure audio quality, you are stuck juggling three
 | **Denormal / Subnormal CPU Slowdown Ratio** | - | - | - | **Yes (Measures exact CPU slowdown + subnormal leaks)** |
 | **`+24 dBFS` Overload, Auto-Mute & DC Latch Check** | - | - | - | **Yes (4-stage envelope + recovery verification)** |
 | **Corrupted / Bit-Flipped State Fuzzing** | - | - | - | **Yes (Seeded PRNG chaos + state mutation torture)** |
-| **Bode Magnitude, Unwrapped Phase & Group Delay** | - | - | - | **Yes (31-band ISO 1/3-octave transfer function)** |
-| **THD+N, Even/Odd Harmonics & Aliasing Spurs** | - | - | - | **Yes ($H_2 \dots H_{10}$, SINAD, max alias spur dBc)** |
-| **Two-Tone Intermodulation Distortion (IMD)** | - | - | - | **Yes (CCIF/SMPTE $f_2 - f_1$ & $2f_1 - f_2$)** |
+| **Bode Magnitude, Unwrapped Phase & Group Delay** | - | - | - | **Yes (120-pt 1/12-oct Farina `LogSweep`, mid-hump/mid-scoop voicing, `--amp-dbfs`)** |
+| **THD+N, `thd-sweep`, `freq-sweep` & Aliasing** | - | - | - | **Yes ($H_2 \dots H_{10}$, Even/Odd, DC sag, `82 Hz..7 kHz` slew-rate & alias floor)** |
+| **Two-Tone IMD & 31-Tone Newman Multitone** | - | - | - | **Yes (CCIF, SMPTE `60+7k 4:1`, guitar-chord IMD, 31-tone TD+N)** |
 | **ISO 3382 Reverberation Time (RT60) & Echo Taps** | - | - | - | **Yes (EDT, $T_{20}$, $T_{30}$, 9-band octave RT60, GCC-PHAT delay)** |
-| **Dynamics Transfer Curve & Attack/Release** | - | - | - | **Yes (`-48 .. +24 dBFS` curve, ratio, knee, 10–90% ballistics)** |
+| **Dynamics, Sub-ms Ballistics, PDA & Hysteresis** | - | - | - | **Yes (`--step-db`, `20 µs` quadrature ballistics, PDA, `pot-taper`, DC-sag & deconvolved hysteresis)** |
+| **Perceptual Multi-Plugin A/B Comparison** | - | - | - | **Yes (`hph compare`: GCC-PHAT align, MR-STFT, LR4 3-band Env, Bode Δ, `H2..H10`, `--align-input-knee`, `--taper-param-a/b`)** |
+| **In-Process 1D/2D/3D Parameter Grid Sweeps** | - | - | - | **Yes (`hph sweep analyze/compare` & `--sweep` keeping instances warm in-process)** |
 | **4x Oversampled True-Peak & BS.1770-4 LUFS** | - | - | - | **Yes (Polyphase 4x FIR dBTP + K-weighted LUFS)** |
 | **Offscreen Headless GUI Screenshot Capture** | - | - | - | **Yes (macOS Cocoa `NSView`, Windows `HWND`, Linux X11)** |
 | **Printable HTML + Vector SVG Datasheets** | - | - | - | **Yes (`hph datasheet` with param sweeps & A/B overlays)** |
@@ -71,8 +73,10 @@ LV2 support is built in by default via statically compiled vendored `lilv`/`srat
 ### 1. Inspect Plugin Topology & Parameters (`hph inspect`)
 ```bash
 hph inspect path/to/MyPlugin.clap
+# Include non-automatable VST3/JUCE MIDI CC proxy parameters:
+hph inspect path/to/MyPlugin.vst3 --include-midi-cc
 ```
-Lists all descriptors in the bundle, audio/note ports, parameter IDs/names/ranges/defaults, PDC latency, tail length, and supported extensions.
+Lists all descriptors in the bundle, audio/note ports, active parameter IDs/names/ranges/defaults (filtering out non-automatable `MIDI CC` proxy slots by default), PDC latency, tail length, and supported extensions.
 
 LV2 bundles may contain multiple plugins; pass `--id` with the plugin URI to select one:
 ```bash
@@ -100,20 +104,33 @@ Verifies:
 hph analyze path/to/MyPlugin.clap all -p 101=2500.0 -p 102=0.5
 
 # Or run a specific analyzer:
-# Modes: all | spectrum | bode | thdn | imd | rt60 | delay | dynamics | stereo
-hph analyze path/to/MyPlugin.clap bode
-hph analyze path/to/MyPlugin.clap thdn --freq 1000
+# Modes: all | spectrum | bode | thdn | thd_sweep | imd | rt60 | delay | dynamics | pda | stereo
+hph analyze path/to/MyPlugin.clap bode --amp-dbfs -40   # True small-signal linear Bode
+hph analyze path/to/MyPlugin.clap bode --amp-dbfs -6    # Steady-state compressed tilt
+hph analyze path/to/MyPlugin.clap thdn --freq 1000 --amp-dbfs -6
+hph analyze path/to/MyPlugin.clap thd_sweep --step-db 3.0
+hph analyze path/to/MyPlugin.clap dynamics --step-db 2.0 --tail-sec 1.65
+hph analyze path/to/MyPlugin.clap pda
 ```
 
-### 4. Generate a Printable Engineering Datasheet (`hph datasheet`)
+### 4. Perceptual A/B Plugin Comparison (`hph compare`)
+```bash
+# Compare two plugins across formats with sub-sample GCC-PHAT alignment & gain-matching:
+hph compare path/to/MyPlugin.clap "/Library/Audio/Plug-Ins/VST3/OtherPlugin.vst3" \
+  -p "Input=0.5" -q "Input=0.5" --amp-dbfs -6 --step-db 2.0
+```
+Outputs **Log-Envelope RMSE (dB)**, **Log-Spectral Distance (LSD, dB)**, **Static-Curve RMSE (dB)**, **Crest-Factor Δ (dB)**, and **ΔH2 / ΔH3 (dB)**.
+
+### 5. Generate a Printable Engineering Datasheet (`hph datasheet`)
 ```bash
 # Single-plugin datasheet:
 hph datasheet path/to/MyPlugin.clap -o datasheet.html
 
-# Sweep a parameter (e.g. Cutoff ID 101) across 5 steps and overlay a reference plugin:
-hph datasheet path/to/MyPlugin.clap -o datasheet.html --sweep-param 101 --reference path/to/Reference.vst3
+# Sweep a parameter (e.g. Cutoff ID 101) across 5 steps and overlay a reference plugin with its own ID/params:
+hph datasheet path/to/MyPlugin.clap -o datasheet.html --sweep-param 101 \
+  --reference path/to/Reference.vst3 --ref-id <REF_ID> --ref-param "Input=0.5"
 ```
-Produces a self-contained, white-background HTML document (ready for **Print to PDF**) with inline vector SVG charts for Bode Magnitude/Phase/Group Delay, Dynamics Transfer Curve (`-48 .. +24 dBFS`), Harmonic Spurs ($H_2 \dots H_{10}$) + IMD, 9-Band Octave RT60, CPU Load, Validation Scorecard, and an embedded GUI screenshot.
+Produces a self-contained, white-background HTML document (ready for **Print to PDF**) with inline vector SVG charts for Bode Magnitude/Phase/Group Delay, Dynamics Transfer Curve (`-48 .. +24 dBFS` with `knee_width_db`, `ratio_at_gr`, `τ63`/`t10–90`, overshoot, and `PDA`), Harmonic Spurs ($H_2 \dots H_{10}$) + IMD, 9-Band Octave RT60, CPU Load, Validation Scorecard, A/B Perceptual Closeness table, and an embedded GUI screenshot.
 
 ### 5. Declarative TOML Regression Suites (`hph suite`)
 You rarely need to edit `suite.toml` by hand. `hph suite` modifies manifests in-place while preserving all comments, resolves parameter names to IDs automatically, and can run your plugin live (`--capture`) to calculate baseline assertion thresholds:
@@ -178,7 +195,7 @@ Add `hph` to your client's MCP configuration file (e.g. `.mcp.json`, `claude_des
 ```
 
 ### Exposed MCP Capabilities
-- **10 Tools:** `hph_usage_guide`, `hph_inspect`, `hph_validate`, `hph_analyze`, `hph_fuzz`, `hph_bench`, `hph_render`, `hph_screenshot`, `hph_datasheet`, `hph_suite`
+- **11 Tools:** `hph_usage_guide`, `hph_inspect`, `hph_validate`, `hph_analyze`, `hph_compare`, `hph_fuzz`, `hph_bench`, `hph_render`, `hph_screenshot`, `hph_datasheet`, `hph_suite`
 - **Resources:** `hph://docs/guide` (DSP measurement & interpretation handbook) and `hph://docs/toml-suite-schema`
 - **Prompts:** `audit-plugin` (5-stage automated engineering audit) and `debug-dsp` (targeted diagnosis for aliasing, RT allocations, denormals, or latency bugs)
 

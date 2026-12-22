@@ -1,12 +1,16 @@
+pub mod compare;
 pub mod dynamics_stereo;
 pub mod oversample;
+pub mod pedal_metrics;
 pub mod signal_gen;
 pub mod spectrum;
 pub mod time_domain;
 pub mod wav;
 
+pub use compare::*;
 pub use dynamics_stereo::*;
 pub use oversample::*;
+pub use pedal_metrics::*;
 pub use signal_gen::*;
 pub use spectrum::*;
 pub use time_domain::*;

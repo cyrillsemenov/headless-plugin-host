@@ -38,11 +38,11 @@ inputs:
     required: false
     default: "true"
   analyze-mode:
-    description: "DSP analysis mode (`all`, `spectrum`, `bode`, `thdn`, `imd`, `rt60`, `delay`, `dynamics`, `stereo`, or `none`)."
+    description: "DSP analysis mode (`all`, `spectrum`, `bode`, `thdn`, `thd_sweep`, `freq_sweep`, `imd`, `multitone`, `rt60`, `delay`, `dynamics`, `pda`, `pot_taper`, `hysteresis`, `stereo`, or `none`)."
     required: false
     default: "all"
   params:
-    description: "Optional space-separated `ID=VALUE` parameter overrides for analysis (e.g. `101=1500.0 102=0.5`)."
+    description: "Optional space-separated `ID=VALUE` or `NAME=VALUE` parameter overrides for analysis (e.g. `101=1500.0 102=0.5`)."
     required: false
     default: ""
   screenshot:

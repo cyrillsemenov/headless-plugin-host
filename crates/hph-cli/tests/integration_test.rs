@@ -582,3 +582,83 @@ fn hph_scan_and_list_discover_lv2_fixture_with_probe() {
         Some(0)
     );
 }
+
+#[test]
+fn integration_compare_and_new_analyze_modes() {
+    let dylib = mock_plugin_path();
+    if !dylib.exists() {
+        let status = std::process::Command::new("cargo")
+            .args(["build", "-p", "hph-mock-plugin"])
+            .status()
+            .expect("Failed to invoke cargo build");
+        assert!(status.success());
+    }
+
+    let hph_bin = env!("CARGO_BIN_EXE_hph");
+    let plug_str = dylib.to_string_lossy().to_string();
+
+    // 1. hph analyze bode --amp-dbfs -40
+    let bode_out = std::process::Command::new(hph_bin)
+        .args(["--json", "analyze", &plug_str, "bode", "--amp-dbfs", "-40"])
+        .output()
+        .expect("Failed to run hph analyze bode");
+    assert!(
+        bode_out.status.success(),
+        "bode failed: {}",
+        String::from_utf8_lossy(&bode_out.stderr)
+    );
+    let bode_json: serde_json::Value =
+        serde_json::from_slice(&bode_out.stdout).expect("Valid bode JSON");
+    assert!((bode_json["bode"]["stimulus_dbfs"].as_f64().unwrap_or(0.0) - (-40.0)).abs() < 0.1);
+
+    // 2. hph analyze thd_sweep
+    let sweep_out = std::process::Command::new(hph_bin)
+        .args([
+            "--json",
+            "analyze",
+            &plug_str,
+            "thd_sweep",
+            "--step-db",
+            "6",
+        ])
+        .output()
+        .expect("Failed to run hph analyze thd_sweep");
+    assert!(
+        sweep_out.status.success(),
+        "thd_sweep failed: {}",
+        String::from_utf8_lossy(&sweep_out.stderr)
+    );
+    let sweep_json: serde_json::Value =
+        serde_json::from_slice(&sweep_out.stdout).expect("Valid thd_sweep JSON");
+    assert!(sweep_json["thd_sweep"]["points"].as_array().is_some());
+
+    // 3. hph compare <PLUG_A> <PLUG_B> with different param overrides
+    let cmp_out = std::process::Command::new(hph_bin)
+        .args([
+            "--json",
+            "compare",
+            &plug_str,
+            &plug_str,
+            "-p",
+            "102=0.1",
+            "-q",
+            "102=0.8",
+            "--step-db",
+            "6",
+        ])
+        .output()
+        .expect("Failed to run hph compare");
+    assert!(
+        cmp_out.status.success(),
+        "compare failed: {}",
+        String::from_utf8_lossy(&cmp_out.stderr)
+    );
+    let cmp_json: serde_json::Value =
+        serde_json::from_slice(&cmp_out.stdout).expect("Valid compare JSON");
+    assert!(cmp_json["log_envelope_rmse_db"].is_f64());
+    assert!(cmp_json["log_spectral_distance_db"].is_f64());
+    assert!(cmp_json["static_curve_rmse_db"].is_f64());
+    assert!(cmp_json["crest_factor_delta_db"].is_f64());
+    assert!(cmp_json["delta_h2_db"].is_f64());
+    assert!(cmp_json["delta_h3_db"].is_f64());
+}

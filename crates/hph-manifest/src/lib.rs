@@ -346,6 +346,11 @@ pub(crate) fn write_signal_table(sig: &SignalSpec) -> Table {
             t["end_hz"] = value(end_hz);
             t["amplitude"] = value(amplitude);
         }
+        SignalSpec::GuitarPluck { freq_hz, amplitude } => {
+            t["type"] = value("guitar_pluck");
+            t["freq_hz"] = value(freq_hz);
+            t["amplitude"] = value(amplitude);
+        }
     }
     t
 }

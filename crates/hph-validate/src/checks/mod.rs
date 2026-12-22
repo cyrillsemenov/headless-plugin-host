@@ -14,7 +14,12 @@ use crate::types::ValidationReport;
 use hph_core::{ParamInfo, PluginInstance, ProcessEvent};
 
 pub(crate) fn is_safe_restore_param(p: &ParamInfo) -> bool {
-    if p.flags.is_readonly || p.flags.is_hidden || (p.flags.raw_bits & (1 << 15)) != 0 {
+    if p.flags.is_readonly
+        || p.flags.is_hidden
+        || (p.flags.raw_bits & (1 << 15)) != 0
+        || p.is_midi_cc_proxy()
+        || !p.flags.is_automatable
+    {
         return false;
     }
     let name_lc = p.name.to_ascii_lowercase();

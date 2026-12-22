@@ -1,11 +1,19 @@
-use crate::cli::{load_plugin_bundle, InspectOutput};
+use crate::cli::{load_plugin_bundle, parse_instance_param_events, CliSignalType, InspectOutput};
 use anyhow::Result;
-use hph_dsp::linear_to_db;
+use hph_dsp::{linear_to_db, read_wav_file, SignalSpec};
 use hph_gui::capture_plugin_screenshot;
-use hph_validate::{run_benchmarks, run_full_validation, run_fuzz_torture, FuzzConfig};
+use hph_validate::{
+    infer_channel_counts, run_benchmarks_with_config, run_full_validation, run_fuzz_torture,
+    BenchConfig, FuzzConfig,
+};
 use std::path::Path;
 
-pub fn run_inspect(plugin: &Path, id: Option<&str>, json_output: bool) -> Result<()> {
+pub fn run_inspect(
+    plugin: &Path,
+    id: Option<&str>,
+    include_midi_cc: bool,
+    json_output: bool,
+) -> Result<()> {
     let bundle = load_plugin_bundle(plugin)?;
     let mut instance = bundle.create_instance(id)?;
     let activation_error = instance
@@ -13,13 +21,29 @@ pub fn run_inspect(plugin: &Path, id: Option<&str>, json_output: bool) -> Result
         .err()
         .map(|err| err.to_string());
 
+    let all_params = instance.params();
+    let skipped_midi_cc_params = if include_midi_cc {
+        0
+    } else {
+        all_params.iter().filter(|p| p.is_dead_midi_cc()).count()
+    };
+    let parameters = if include_midi_cc {
+        all_params
+    } else {
+        all_params
+            .into_iter()
+            .filter(|p| !p.is_dead_midi_cc())
+            .collect()
+    };
+
     let out = InspectOutput {
         bundle_descriptors: bundle.descriptors(),
         active_plugin: instance.descriptor().clone(),
         extensions: instance.probe_extensions(),
         audio_ports: instance.audio_ports(),
         note_ports: instance.note_ports(),
-        parameters: instance.params(),
+        parameters,
+        skipped_midi_cc_params,
         latency_samples: instance.latency_samples(),
         tail_samples: instance.tail_samples(),
         activation_error,
@@ -83,6 +107,12 @@ pub fn run_inspect(plugin: &Path, id: Option<&str>, json_output: bool) -> Result
         }
 
         println!("\n=== Parameters ({}) ===", out.parameters.len());
+        if out.skipped_midi_cc_params > 0 {
+            println!(
+                "  (Skipped {} non-automatable MIDI CC proxy params; pass --include-midi-cc to show)",
+                out.skipped_midi_cc_params
+            );
+        }
         for p in &out.parameters {
             let cur = instance.get_param_value(p.id).unwrap_or(p.default_value);
             let txt = instance.param_value_to_text(p.id, cur).unwrap_or_default();
@@ -136,50 +166,132 @@ pub fn run_validate(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn run_bench(
     plugin: &Path,
     id: Option<&str>,
     blocks: usize,
     gui: bool,
+    params: &[String],
+    signal: CliSignalType,
+    amp_dbfs: Option<f64>,
+    freq: f64,
+    input_wav: Option<&Path>,
     json_output: bool,
 ) -> Result<()> {
     let bundle = load_plugin_bundle(plugin)?;
     let mut instance = bundle.create_instance(id)?;
-    let report = run_benchmarks(
+    let param_events = parse_instance_param_events(&*instance, params)?;
+    let amp = 10.0f64.powf(amp_dbfs.unwrap_or(-6.0) / 20.0);
+
+    let custom_input_channels = if let Some(wav_path) = input_wav {
+        let wav = read_wav_file(wav_path)?;
+        let (in_ch, _) = infer_channel_counts(&*instance);
+        let adapted: Vec<Vec<f32>> = (0..in_ch.max(1))
+            .map(|c| {
+                wav.channels
+                    .get(c % wav.channels.len().max(1))
+                    .cloned()
+                    .unwrap_or_else(|| vec![0.0; wav.num_frames])
+            })
+            .collect();
+        Some(adapted)
+    } else {
+        None
+    };
+
+    let spec = match signal {
+        CliSignalType::Silence => SignalSpec::Silence,
+        CliSignalType::Sine => SignalSpec::Sine {
+            freq_hz: freq,
+            amplitude: amp,
+            phase_rad: 0.0,
+        },
+        CliSignalType::Saw => SignalSpec::Saw {
+            freq_hz: freq,
+            amplitude: amp,
+        },
+        CliSignalType::Square => SignalSpec::Square {
+            freq_hz: freq,
+            amplitude: amp,
+            duty: 0.5,
+        },
+        CliSignalType::Triangle => SignalSpec::Triangle {
+            freq_hz: freq,
+            amplitude: amp,
+        },
+        CliSignalType::Impulse => SignalSpec::Impulse {
+            offset_samples: 0,
+            amplitude: amp,
+        },
+        CliSignalType::Triggers => SignalSpec::TriggerTrain {
+            freq_hz: freq,
+            pulse_samples: 4,
+            amplitude: amp,
+        },
+        CliSignalType::WhiteNoise => SignalSpec::WhiteNoise {
+            amplitude: amp,
+            seed: 42,
+        },
+        CliSignalType::PinkNoise => SignalSpec::PinkNoise {
+            amplitude: amp,
+            seed: 42,
+        },
+        CliSignalType::Subnormals => SignalSpec::SubnormalNoise { seed: 42 },
+        CliSignalType::Sweep => SignalSpec::LogSweep {
+            start_hz: 20.0,
+            end_hz: 20000.0,
+            amplitude: amp,
+        },
+        CliSignalType::Guitar => SignalSpec::GuitarPluck {
+            freq_hz: freq.min(440.0),
+            amplitude: amp,
+        },
+    };
+
+    let report = run_benchmarks_with_config(
         &mut *instance,
-        &[44100.0, 48000.0, 96000.0],
-        &[64, 128, 256, 512, 1024],
-        blocks,
-        gui,
+        &BenchConfig {
+            sample_rates: vec![44100.0, 48000.0, 96000.0],
+            block_sizes: vec![64, 128, 256, 512, 1024],
+            blocks_per_config: blocks,
+            bench_gui: gui,
+            signal: spec,
+            custom_input_channels,
+            param_events,
+        },
     )?;
 
     if json_output {
         println!("{}", serde_json::to_string_pretty(&report)?);
     } else {
-        println!("=== DSP Benchmark: {} ===", report.descriptor.name);
         println!(
-            "  {:<8} {:<7} {:>9} {:>9} {:>9} {:>9} {:>10} {:>10} {:>9}",
+            "=== DSP Benchmark: {} ({} ch) ===",
+            report.descriptor.name, report.active_channels
+        );
+        println!(
+            "  {:<8} {:<7} {:>9} {:>9} {:>9} {:>10} {:>10} {:>10} {:>9}",
             "SR (Hz)",
             "Block",
             "Mean µs",
-            "P50 µs",
             "P99 µs",
-            "Max µs",
+            "ns/smp/ch",
             "CPU Load",
             "Speedup",
+            "MonoEq x",
             "RT Allocs"
         );
         for c in &report.dsp_configs {
             println!(
-                "  {:<8.0} {:<7} {:>9.2} {:>9.2} {:>9.2} {:>9.2} {:>9.2}% {:>9.1}x {:>9}",
+                "  {:<8.0} {:<7} {:>9.2} {:>9.2} {:>9.1} {:>9.2}% {:>9.1}x {:>9.1}x {:>9}",
                 c.sample_rate,
                 c.block_size,
                 c.mean_us,
-                c.p50_us,
                 c.p99_us,
-                c.max_us,
+                c.ns_per_sample_per_channel,
                 c.cpu_load_percent,
                 c.realtime_speedup_x,
+                c.mono_equiv_speedup_x,
                 c.rt_allocs.alloc_calls
             );
         }

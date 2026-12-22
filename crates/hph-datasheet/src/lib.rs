@@ -105,6 +105,7 @@ pub struct DatasheetReport {
     pub instrument_sweep: Option<InstrumentSweepReport>,
     pub sweep_traces: Vec<SweepTraceSnapshot>,
     pub reference_name: Option<String>,
+    pub reference_comparison: Option<CompareReport>,
 }
 
 fn base64_encode(bytes: &[u8]) -> String {
@@ -308,25 +309,28 @@ pub fn measure_trace_snapshot(
         };
     }
 
-    // 3. Dynamics Curve (-48 .. +24 dBFS)
-    let dynamics = analyze_dynamics_envelope(sample_rate, |mono_stim| {
+    // 3. Dynamics Curve (-48 .. +24 dBFS, 2 dB grid) + Sub-ms Quadrature Ballistics + PDA
+    let dyn_cfg = DynamicsConfig {
+        step_db: 2.0,
+        tail_sec: 1.65,
+        reported_latency: instance.latency_samples(),
+        include_pda: true,
+    };
+    let dynamics = analyze_dynamics_with_config(sample_rate, &dyn_cfg, |mono_stim| {
         let frames = mono_stim.len();
-        let total_frames = frames + lat;
-        let mut padded_stim = mono_stim.to_vec();
-        padded_stim.resize(total_frames, 0.0);
-        let in_bufs = vec![padded_stim; in_ch];
+        let in_bufs = vec![mono_stim.to_vec(); in_ch];
         let mut fl = Vec::new();
         let _ = instance.activate(sample_rate, 1, 512);
         let _ = instance.start_processing();
         instance.reset();
         let _ = instance.flush_params(events, &mut fl);
         let _ = process_audio_stream(instance, &silence, total_out_ch, n_warmup, 256, events);
-        let res = process_audio_stream(instance, &in_bufs, total_out_ch, total_frames, 256, &[]);
+        let res = process_audio_stream(instance, &in_bufs, total_out_ch, frames, 256, &[]);
         instance.stop_processing();
         instance.deactivate();
         res.map(|(chs, _, _)| {
             let mixed = mix_down_output_buses(&chs, &layout, is_inst);
-            mixed[0][lat..lat + frames].to_vec()
+            mixed[0][..frames].to_vec()
         })
         .unwrap_or_else(|_| vec![0.0; frames])
     });
@@ -617,14 +621,16 @@ fn measure_multibus_and_sidechain(
 
         // Capture a full Sidechain-Coupled Dynamics Transfer Curve when sidechain keying is active
         if best_delta.abs() >= 0.20 {
-            let lat = (instance.latency_samples().unwrap_or(0) as usize).min(65536);
-            let sc_dyn = analyze_dynamics_envelope(sample_rate, |mono_stim| {
+            let sc_cfg = DynamicsConfig {
+                step_db: 2.0,
+                tail_sec: 1.65,
+                reported_latency: instance.latency_samples(),
+                include_pda: false,
+            };
+            let sc_dyn = analyze_dynamics_with_config(sample_rate, &sc_cfg, |mono_stim| {
                 let frames = mono_stim.len();
-                let total_frames = frames + lat;
-                let mut padded_stim = mono_stim.to_vec();
-                padded_stim.resize(total_frames, 0.0);
                 // Excite both Main Input and Sidechain Input with the level sweep stimulus
-                let in_bufs = vec![padded_stim; total_in_ch];
+                let in_bufs = vec![mono_stim.to_vec(); total_in_ch];
                 let mut fl = Vec::new();
                 let _ = instance.activate(sample_rate, 1, 512);
                 let _ = instance.start_processing();
@@ -635,13 +641,13 @@ fn measure_multibus_and_sidechain(
                     instance,
                     &in_bufs,
                     layout.main_out_channels.max(1),
-                    total_frames,
+                    frames,
                     256,
                     &active_sc_events,
                 );
                 instance.stop_processing();
                 instance.deactivate();
-                res.map(|(chs, _, _)| chs[0][lat..lat + frames].to_vec())
+                res.map(|(chs, _, _)| chs[0][..frames].to_vec())
                     .unwrap_or_else(|_| vec![0.0; frames])
             });
             sidechain_dynamics = Some(sc_dyn);
@@ -849,6 +855,7 @@ pub fn generate_plugin_datasheet(
     sample_rate: f64,
     sweep_param: Option<u32>,
     base_events: &[ProcessEvent],
+    ref_events: Option<&[ProcessEvent]>,
 ) -> HostResult<DatasheetReport> {
     // Snapshot initial factory state and parameter values before validation mutates anything
     let initial_state = if instance.supports_state() {
@@ -1097,11 +1104,51 @@ pub fn generate_plugin_datasheet(
     }
 
     // Optional Reference Plugin A/B Comparison (--reference <PATH>)
-    let ref_snapshot = if let Some(ref_inst) = reference_instance {
+    let (ref_snapshot, reference_comparison) = if let Some(ref_inst) = reference_instance {
         let ref_lbl = format!("Ref: {}", ref_inst.descriptor().name);
-        measure_trace_snapshot(ref_inst, sample_rate, base_events, ref_lbl).ok()
+        let r_evs = ref_events.unwrap_or(&[]);
+        let snap = measure_trace_snapshot(ref_inst, sample_rate, r_evs, ref_lbl).ok();
+
+        let cmp = if let Some(ref rs) = snap {
+            let prog = generate_comparison_program(sample_rate);
+            let render_prog = |inst: &mut dyn PluginInstance, evs: &[ProcessEvent]| -> Vec<f32> {
+                let lay = infer_multibus_layout(inst);
+                let ich = lay.main_in_channels.max(1);
+                let och = lay.total_out_channels.max(1);
+                let in_bufs = vec![prog.clone(); ich];
+                let mut fl = Vec::new();
+                let _ = inst.activate(sample_rate, 1, 512);
+                let _ = inst.start_processing();
+                inst.reset();
+                let _ = inst.flush_params(evs, &mut fl);
+                let res = process_audio_stream(inst, &in_bufs, och, prog.len(), 256, evs);
+                inst.stop_processing();
+                inst.deactivate();
+                res.map(|(chs, _, _)| chs[0].clone())
+                    .unwrap_or_else(|_| vec![0.0; prog.len()])
+            };
+            let prog_a = render_prog(instance, base_events);
+            let prog_b = render_prog(ref_inst, r_evs);
+            Some(compare_plugin_renders_with_bode(
+                descriptor.name.clone(),
+                ref_inst.descriptor().name.clone(),
+                sample_rate,
+                &prog_a,
+                &prog_b,
+                &primary.dynamics.static_curve,
+                &rs.dynamics.static_curve,
+                &primary.thdn,
+                &rs.thdn,
+                Some(&primary.bode),
+                Some(&rs.bode),
+                0.0,
+            ))
+        } else {
+            None
+        };
+        (snap, cmp)
     } else {
-        None
+        (None, None)
     };
 
     // Run 9-category validation & DSP benchmarks BEFORE spinning up any GUI threads
@@ -1114,12 +1161,20 @@ pub fn generate_plugin_datasheet(
         let _ = instance.flush_params(base_events, &mut flush_out);
     }
 
-    let benchmark = run_benchmarks(
+    let benchmark = hph_validate::run_benchmarks_with_config(
         instance,
-        &[sample_rate],
-        &[64, 128, 256, 512, 1024],
-        60,
-        false,
+        &hph_validate::BenchConfig {
+            sample_rates: vec![sample_rate],
+            block_sizes: vec![64, 128, 256, 512, 1024],
+            blocks_per_config: 60,
+            bench_gui: false,
+            signal: hph_dsp::SignalSpec::PinkNoise {
+                amplitude: 0.5,
+                seed: 42,
+            },
+            custom_input_channels: None,
+            param_events: base_events.to_vec(),
+        },
     )?;
 
     // Restore pristine initial state & capture offscreen GUI screenshot last
@@ -1183,6 +1238,7 @@ pub fn generate_plugin_datasheet(
         instrument_sweep.as_ref(),
         &sweep_traces,
         ref_snapshot.as_ref(),
+        reference_comparison.as_ref(),
     );
 
     if let Some(parent) = output_html.parent() {
@@ -1222,6 +1278,7 @@ pub fn generate_plugin_datasheet(
         instrument_sweep,
         sweep_traces,
         reference_name: ref_snapshot.map(|r| r.label),
+        reference_comparison,
     })
 }
 
@@ -1479,11 +1536,12 @@ mod tests {
             48000.0,
             Some(101),
             &base_events,
+            None,
         )
         .expect("datasheet generation should succeed");
 
         assert_eq!(report.descriptor.name, "Test Filter Saturation");
-        assert_eq!(report.primary_bode.points.len(), 31);
+        assert_eq!(report.primary_bode.points.len(), 120);
         assert_eq!(report.primary_rt60.octave_bands.len(), 9);
         assert_eq!(report.sweep_traces.len(), 5);
         assert!(report.reference_name.is_some());
@@ -1699,7 +1757,7 @@ mod tests {
     fn test_multibus_sidechain_and_aux_stem_routing() {
         let out_path = std::env::temp_dir().join("hph_unit_test_multibus_sc.html");
         let mut dut = TestSidechainDuckerMultiOutPlugin::new();
-        let report = generate_plugin_datasheet(&mut dut, None, &out_path, 48000.0, None, &[])
+        let report = generate_plugin_datasheet(&mut dut, None, &out_path, 48000.0, None, &[], None)
             .expect("multibus sidechain datasheet should succeed");
 
         assert!(report.multibus.has_sidechain_input);
@@ -1866,8 +1924,9 @@ mod tests {
     fn test_instrument_multi_velocity_and_register_sweep() {
         let out_path = std::env::temp_dir().join("hph_unit_test_instrument_matrix.html");
         let mut synth = TestPolySynthPlugin::new();
-        let report = generate_plugin_datasheet(&mut synth, None, &out_path, 48000.0, None, &[])
-            .expect("instrument datasheet should succeed");
+        let report =
+            generate_plugin_datasheet(&mut synth, None, &out_path, 48000.0, None, &[], None)
+                .expect("instrument datasheet should succeed");
 
         let inst = report
             .instrument_sweep

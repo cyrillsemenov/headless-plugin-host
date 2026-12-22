@@ -4,7 +4,7 @@ pub mod fuzz;
 pub mod stream;
 pub mod types;
 
-pub use benchmark::run_benchmarks;
+pub use benchmark::{run_benchmarks, run_benchmarks_with_config};
 pub use checks as suite;
 pub use checks::{check_headroom_and_overload, run_full_validation};
 pub use fuzz::run_fuzz_torture;
@@ -13,6 +13,6 @@ pub use stream::{
     MultiBusLayout,
 };
 pub use types::{
-    BenchmarkReport, DspBenchBlockStats, FuzzConfig, FuzzFailure, FuzzReport,
+    BenchConfig, BenchmarkReport, DspBenchBlockStats, FuzzConfig, FuzzFailure, FuzzReport,
     ValidationCheckResult, ValidationReport,
 };

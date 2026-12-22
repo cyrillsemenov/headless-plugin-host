@@ -24,25 +24,41 @@ pub struct ValidationReport {
     pub diagnostics: HostDiagnostics,
 }
 
+#[derive(Debug, Clone)]
+pub struct BenchConfig {
+    pub sample_rates: Vec<f64>,
+    pub block_sizes: Vec<usize>,
+    pub blocks_per_config: usize,
+    pub bench_gui: bool,
+    pub signal: hph_dsp::SignalSpec,
+    pub custom_input_channels: Option<Vec<Vec<f32>>>,
+    pub param_events: Vec<hph_core::ProcessEvent>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DspBenchBlockStats {
     pub sample_rate: f64,
     pub block_size: usize,
     pub blocks_processed: usize,
+    pub active_channels: usize,
     pub mean_us: f64,
     pub p50_us: f64,
     pub p90_us: f64,
     pub p99_us: f64,
     pub max_us: f64,
+    pub ns_per_sample_instance: f64,
+    pub ns_per_sample_per_channel: f64,
     pub buffer_deadline_us: f64,
     pub cpu_load_percent: f64,
     pub realtime_speedup_x: f64,
+    pub mono_equiv_speedup_x: f64,
     pub rt_allocs: RtAllocStats,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BenchmarkReport {
     pub descriptor: PluginDescriptorInfo,
+    pub active_channels: usize,
     pub dsp_configs: Vec<DspBenchBlockStats>,
     pub denormal_slowdown_ratio: f64,
     pub gui_benchmark: Option<GuiBenchmarkReport>,
