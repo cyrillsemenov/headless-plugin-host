@@ -4,3 +4,21 @@
 [submodule "lib/vst3_c_api"]
 	path = lib/vst3_c_api
 	url = https://github.com/steinbergmedia/vst3_c_api.git
+[submodule "lib/zix"]
+	path = lib/zix
+	url = https://github.com/drobilla/zix.git
+[submodule "lib/serd"]
+	path = lib/serd
+	url = https://github.com/drobilla/serd.git
+[submodule "lib/sord"]
+	path = lib/sord
+	url = https://github.com/drobilla/sord.git
+[submodule "lib/sratom"]
+	path = lib/sratom
+	url = https://github.com/lv2/sratom.git
+[submodule "lib/lv2"]
+	path = lib/lv2
+	url = https://github.com/lv2/lv2.git
+[submodule "lib/lilv"]
+	path = lib/lilv
+	url = https://github.com/lv2/lilv.git

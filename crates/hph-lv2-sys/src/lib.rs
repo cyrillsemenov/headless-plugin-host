@@ -1,9 +1,8 @@
 //! Raw FFI declarations for the subset of `lilv` used by `hph`.
 //!
-//! With the `system-lilv` feature, the build script locates a native `lilv`
-//! installation for the current platform and emits the required link flags.
-//! Without that feature, no native library is linked, so default workspace
-//! builds remain unchanged on every platform.
+//! The build script statically compiles the vendored `lilv`, `sratom`, `sord`,
+//! `serd`, and `zix` C libraries so LV2 support works out of the box on macOS,
+//! Linux, and Windows with zero external runtime dependencies.
 //!
 //! Only exported C functions are declared. Helpers that are `static inline` in
 //! `lilv.h` (for example `lilv_instance_run`) are mirrored as ABI structs and

@@ -1,13 +1,9 @@
 //! Real-`lilv` integration tests for LV2 state save/restore.
 //!
-//! These tests require the `system-lilv` feature and a native `lilv` library.
-//! They exercise the public `Lv2Bundle`/`PluginInstance` API with the native
+//! Exercises the public `Lv2Bundle`/`PluginInstance` API with the native
 //! test plugin, including its float property and `state#makePath` file.
 
-#![cfg(all(
-    feature = "system-lilv",
-    any(target_os = "linux", target_os = "macos", target_os = "windows")
-))]
+#![cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 
 mod support;
 

@@ -155,7 +155,6 @@ fn integration_full_pipeline_on_mock_clap_plugin() {
     assert!(fuzz_rep.state_mutations_tested > 0);
 }
 
-#[cfg(feature = "lv2")]
 #[test]
 fn lv2_feature_uses_lv2_format_identifier() {
     assert_eq!(hph_lv2::FORMAT, PluginFormat::Lv2);
@@ -164,10 +163,7 @@ fn lv2_feature_uses_lv2_format_identifier() {
         .matches_path(std::path::Path::new("/plugins/Test.lv2/manifest.ttl")));
 }
 
-#[cfg(all(
-    feature = "lv2",
-    any(target_os = "linux", target_os = "macos", target_os = "windows")
-))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 #[test]
 fn hph_inspect_discovers_lv2_bundle_by_uri() {
     let fixture =
@@ -197,10 +193,7 @@ fn hph_inspect_discovers_lv2_bundle_by_uri() {
     );
 }
 
-#[cfg(all(
-    feature = "lv2",
-    not(any(target_os = "linux", target_os = "macos", target_os = "windows"))
-))]
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
 #[test]
 fn hph_inspect_reports_lv2_as_unsupported_without_system_lilv() {
     let fixture =
@@ -214,22 +207,16 @@ fn hph_inspect_reports_lv2_as_unsupported_without_system_lilv() {
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr.contains("LV2 discovery requires lilv"),
+        stderr.contains("LV2 discovery is not supported"),
         "Expected explicit unsupported error, got: {stderr}"
     );
 }
 
-#[cfg(all(
-    feature = "lv2",
-    any(target_os = "linux", target_os = "macos", target_os = "windows")
-))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 #[path = "../../hph-lv2/tests/support/mod.rs"]
 mod lv2_support;
 
-#[cfg(all(
-    feature = "lv2",
-    any(target_os = "linux", target_os = "macos", target_os = "windows")
-))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 #[test]
 fn hph_render_applies_lv2_param_event() {
     let bundle = match lv2_support::temp_bundle(None) {
@@ -285,10 +272,7 @@ fn hph_render_applies_lv2_param_event() {
     assert_eq!(alloc_calls, 0, "unexpected RT allocations: {stdout}");
 }
 
-#[cfg(all(
-    feature = "lv2",
-    any(target_os = "linux", target_os = "macos", target_os = "windows")
-))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 #[test]
 fn hph_inspect_reports_lv2_midi_note_ports() {
     let bundle = match lv2_support::temp_bundle(None) {
@@ -369,10 +353,7 @@ fn hph_inspect_reports_lv2_midi_note_ports() {
     );
 }
 
-#[cfg(all(
-    feature = "lv2",
-    any(target_os = "linux", target_os = "macos", target_os = "windows")
-))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 #[test]
 fn hph_render_dispatches_lv2_note_event() {
     let bundle = match lv2_support::temp_bundle(None) {
@@ -424,10 +405,7 @@ fn hph_render_dispatches_lv2_note_event() {
     );
 }
 
-#[cfg(all(
-    feature = "lv2",
-    any(target_os = "linux", target_os = "macos", target_os = "windows")
-))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 #[test]
 fn hph_validate_exercises_lv2_state() {
     let bundle = match lv2_support::temp_bundle(None) {
@@ -485,10 +463,7 @@ fn hph_validate_exercises_lv2_state() {
     );
 }
 
-#[cfg(all(
-    feature = "lv2",
-    any(target_os = "linux", target_os = "macos", target_os = "windows")
-))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 #[test]
 fn hph_fuzz_exercises_lv2_state_corruption() {
     let bundle = match lv2_support::temp_bundle(None) {

@@ -5,18 +5,12 @@
 //! which keeps descriptor/port mapping testable without a native `lilv`
 //! installation.
 
-#[cfg(all(
-    feature = "system-lilv",
-    any(target_os = "linux", target_os = "macos", target_os = "windows")
-))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 mod imp;
 
 use crate::uri;
 use hph_core::{HostError, HostResult};
-#[cfg(all(
-    feature = "system-lilv",
-    any(target_os = "linux", target_os = "macos", target_os = "windows")
-))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 use hph_lv2_sys::lilv_instance_free;
 use hph_lv2_sys::{LilvInstance, Lv2Descriptor, Lv2Handle, Lv2StateInterface};
 use std::ffi::{c_void, CString};
@@ -276,15 +270,9 @@ pub(crate) struct DiscoveredBundle {
     pub plugins: Vec<DiscoveredPlugin>,
 }
 
-#[cfg(all(
-    feature = "system-lilv",
-    any(target_os = "linux", target_os = "macos", target_os = "windows")
-))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 pub(crate) type LilvWorldHandle = imp::World;
-#[cfg(not(all(
-    feature = "system-lilv",
-    any(target_os = "linux", target_os = "macos", target_os = "windows")
-)))]
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
 #[allow(dead_code)]
 pub(crate) struct LilvWorldHandle;
 
@@ -439,10 +427,7 @@ impl Drop for InstantiatedPlugin {
         // forgot (for example because a sample-rate change replaced the live
         // instance, or because the owner was dropped while still processing).
         let _ = self.deactivate();
-        #[cfg(all(
-            feature = "system-lilv",
-            any(target_os = "linux", target_os = "macos", target_os = "windows")
-        ))]
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
         if !self.instance.is_null() {
             unsafe {
                 lilv_instance_free(self.instance);
@@ -467,36 +452,24 @@ pub(crate) trait LilvDiscovery {
     ) -> HostResult<InstantiatedPlugin>;
 }
 
-#[cfg(all(
-    feature = "system-lilv",
-    any(target_os = "linux", target_os = "macos", target_os = "windows")
-))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 pub(crate) fn system_discovery() -> &'static dyn LilvDiscovery {
     &imp::LilvSystemDiscovery
 }
 
-#[cfg(not(all(
-    feature = "system-lilv",
-    any(target_os = "linux", target_os = "macos", target_os = "windows")
-)))]
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
 pub(crate) fn system_discovery() -> &'static dyn LilvDiscovery {
     &UnsupportedDiscovery
 }
 
-#[cfg(not(all(
-    feature = "system-lilv",
-    any(target_os = "linux", target_os = "macos", target_os = "windows")
-)))]
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
 struct UnsupportedDiscovery;
 
-#[cfg(not(all(
-    feature = "system-lilv",
-    any(target_os = "linux", target_os = "macos", target_os = "windows")
-)))]
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
 impl LilvDiscovery for UnsupportedDiscovery {
     fn load_bundle(&self, _bundle_dir: &Path) -> HostResult<DiscoveredBundle> {
         Err(HostError::Unsupported(
-            "LV2 discovery requires lilv; build with `--features hph-cli/lv2` and install lilv via vcpkg (Windows) or your system package manager (Linux/macOS)".into(),
+            "LV2 discovery is not supported on this target OS".into(),
         ))
     }
 
@@ -509,7 +482,7 @@ impl LilvDiscovery for UnsupportedDiscovery {
         _sequence_size: u32,
     ) -> HostResult<InstantiatedPlugin> {
         Err(HostError::Unsupported(
-            "LV2 instantiation requires lilv; build with `--features hph-cli/lv2` and install lilv via vcpkg (Windows) or your system package manager (Linux/macOS)".into(),
+            "LV2 instantiation is not supported on this target OS".into(),
         ))
     }
 }
@@ -727,10 +700,7 @@ mod tests {
 
     #[test]
     fn system_discovery_without_lilv_is_explicitly_unsupported() {
-        #[cfg(not(all(
-            feature = "system-lilv",
-            any(target_os = "linux", target_os = "macos", target_os = "windows")
-        )))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
         {
             let err = system_discovery()
                 .load_bundle(Path::new("/does/not/matter"))

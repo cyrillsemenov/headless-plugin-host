@@ -1,13 +1,9 @@
-//! Real-`lilv` integration tests for the phase 3 LV2 instance path.
+//! Real-`lilv` integration tests for the LV2 instance path.
 //!
-//! These tests require the `system-lilv` feature and a native `lilv` library.
-//! They exercise the public `Lv2Bundle`/`PluginInstance` API rather than LV2
+//! Exercises the public `Lv2Bundle`/`PluginInstance` API rather than LV2
 //! internals, so the same coverage applies to `hph` CLI usage.
 
-#![cfg(all(
-    feature = "system-lilv",
-    any(target_os = "linux", target_os = "macos", target_os = "windows")
-))]
+#![cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 
 mod support;
 

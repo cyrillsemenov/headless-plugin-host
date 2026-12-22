@@ -1,12 +1,6 @@
 //! Real `lilv` discovery test.
-//!
-//! This only compiles when the `system-lilv` feature is enabled on a platform
-//! where the build script can link against a native `lilv` installation.
 
-#![cfg(all(
-    feature = "system-lilv",
-    any(target_os = "linux", target_os = "macos", target_os = "windows")
-))]
+#![cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 
 use hph_core::{HostError, PluginBundle};
 use hph_lv2::Lv2Bundle;

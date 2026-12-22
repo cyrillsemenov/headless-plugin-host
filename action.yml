@@ -1,5 +1,5 @@
 name: "Headless Plugin Host (hph)"
-description: "Validate, fuzz-test, analyze DSP, and capture offscreen GUI screenshots of CLAP, VST3, and AUv2 audio plugins. LV2 requires a custom `hph-binary` built with `--features lv2`."
+description: "Validate, fuzz-test, analyze DSP, and capture offscreen GUI screenshots of CLAP, VST3, AUv2, and LV2 audio plugins."
 author: "Cyrill Semenov"
 branding:
   icon: "sliders"
@@ -7,7 +7,7 @@ branding:
 
 inputs:
   plugin:
-    description: "Path to the `.clap`, `.vst3`, or `.component` (AUv2) plugin bundle or binary. `.lv2` requires a custom `hph-binary` built with `--features lv2`."
+    description: "Path to the `.clap`, `.vst3`, `.component` (AUv2), or `.lv2` plugin bundle or binary."
     required: true
   plugin-id:
     description: "Optional plugin ID if the bundle contains multiple plugins (e.g. an LV2 plugin URI)."

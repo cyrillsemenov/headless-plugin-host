@@ -9,13 +9,6 @@ pub mod bundle;
 pub mod contracts;
 pub(crate) mod discovery;
 pub(crate) mod events;
-#[cfg_attr(
-    not(all(
-        feature = "system-lilv",
-        any(target_os = "linux", target_os = "macos", target_os = "windows")
-    )),
-    allow(dead_code)
-)]
 pub(crate) mod features;
 pub mod gui;
 pub mod instance;
