@@ -364,7 +364,7 @@ extern "C" {
 
     pub fn lilv_nodes_begin(collection: *const LilvNodes) -> *mut LilvIter;
     pub fn lilv_nodes_get(collection: *const LilvNodes, iter: *mut LilvIter) -> *const LilvNode;
-    pub fn lilv_nodes_get_first(collection: *const LilvNodes) -> *mut LilvNode;
+    pub fn lilv_nodes_get_first(collection: *const LilvNodes) -> *const LilvNode;
     pub fn lilv_nodes_next(collection: *const LilvNodes, iter: *mut LilvIter) -> *mut LilvIter;
     pub fn lilv_nodes_is_end(collection: *const LilvNodes, iter: *const LilvIter) -> bool;
     pub fn lilv_nodes_free(collection: *mut LilvNodes);

@@ -2,7 +2,7 @@ use serde_json::{json, Value};
 
 pub const MCP_INSTRUCTIONS: &str = r#"# Headless Plugin Host (`hph`) — Agent MCP Instructions
 
-Use this MCP server whenever you are building, debugging, validating, profiling, or testing audio plugins in **CLAP (`.clap`)**, **VST3 (`.vst3`)**, or **Audio Unit v2 (`.component`)** formats on macOS, Windows, or Linux.
+Use this MCP server whenever you are building, debugging, validating, profiling, or testing audio plugins in **CLAP (`.clap`)**, **VST3 (`.vst3`)**, **Audio Unit v2 (`.component`)**, or **LV2 (`.lv2`)** formats on macOS, Windows, or Linux.
 
 ## Recommended Agent Workflow
 1. **`hph_inspect` first**: Always inspect the compiled plugin bundle first to discover its exact parameter IDs (`id`), min/max/default ranges, audio/note port counts, and reported latency before passing `params` (`["ID=VALUE"]`) to other tools.
@@ -67,6 +67,7 @@ pub fn usage_guide_markdown(topic: &str) -> String {
    - For **CLAP**, `id` is the 32-bit `clap_id` (often `MODULE_OFFSET + pid` or `0, 1, 2...`).
    - For **VST3**, `id` is the `Steinberg::Vst::ParamID`, and `min_value..max_value` are in plain units (or `0.0..1.0` normalized).
    - For **AUv2 (`.component`)**, `id` is the `AudioUnitParameterID` in `kAudioUnitScope_Global`.
+   - For **LV2 (`.lv2`)**, `id` is the control port's `lv2:index` (and pass `--id` / `"id"` with the plugin URI when a bundle contains multiple plugins).
 2. Pass overrides as an array of `"ID=VALUE"` strings:
    ```json
    {
@@ -162,13 +163,13 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": "hph_inspect",
-            "description": "Inspect a `.clap`, `.vst3`, or `.component` (AUv2) audio plugin bundle. Returns plugin descriptors, supported extensions, audio/note port layouts, all parameters (IDs, names, min/max/default values, formatted text), and reported latency/tail samples.",
+            "description": "Inspect a `.clap`, `.vst3`, `.component` (AUv2), or `.lv2` audio plugin bundle. Returns plugin descriptors, supported extensions, audio/note port layouts, all parameters (IDs, names, min/max/default values, formatted text), and reported latency/tail samples.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "plugin": {
                         "type": "string",
-                        "description": "Path to the `.clap`, `.vst3`, or `.component` plugin bundle or binary."
+                        "description": "Path to the `.clap`, `.vst3`, `.component`, or `.lv2` plugin bundle or binary."
                     },
                     "id": {
                         "type": "string",
@@ -186,7 +187,7 @@ pub fn tool_definitions() -> Value {
                 "properties": {
                     "plugin": {
                         "type": "string",
-                        "description": "Path to the `.clap`, `.vst3`, or `.component` plugin."
+                        "description": "Path to the `.clap`, `.vst3`, `.component`, or `.lv2` plugin."
                     },
                     "id": {
                         "type": "string",
@@ -208,7 +209,7 @@ pub fn tool_definitions() -> Value {
                 "properties": {
                     "plugin": {
                         "type": "string",
-                        "description": "Path to the `.clap`, `.vst3`, or `.component` plugin."
+                        "description": "Path to the `.clap`, `.vst3`, `.component`, or `.lv2` plugin."
                     },
                     "id": {
                         "type": "string",
@@ -248,7 +249,7 @@ pub fn tool_definitions() -> Value {
                 "properties": {
                     "plugin": {
                         "type": "string",
-                        "description": "Path to the `.clap`, `.vst3`, or `.component` plugin."
+                        "description": "Path to the `.clap`, `.vst3`, `.component`, or `.lv2` plugin."
                     },
                     "id": {
                         "type": "string",
@@ -282,7 +283,7 @@ pub fn tool_definitions() -> Value {
                 "properties": {
                     "plugin": {
                         "type": "string",
-                        "description": "Path to the `.clap`, `.vst3`, or `.component` plugin."
+                        "description": "Path to the `.clap`, `.vst3`, `.component`, or `.lv2` plugin."
                     },
                     "id": {
                         "type": "string",
@@ -308,7 +309,7 @@ pub fn tool_definitions() -> Value {
                 "properties": {
                     "plugin": {
                         "type": "string",
-                        "description": "Path to the `.clap`, `.vst3`, or `.component` plugin."
+                        "description": "Path to the `.clap`, `.vst3`, `.component`, or `.lv2` plugin."
                     },
                     "id": {
                         "type": "string",
@@ -368,7 +369,7 @@ pub fn tool_definitions() -> Value {
                 "properties": {
                     "plugin": {
                         "type": "string",
-                        "description": "Path to the `.clap`, `.vst3`, or `.component` plugin."
+                        "description": "Path to the `.clap`, `.vst3`, or `.component` plugin (LV2 GUI is unsupported)."
                     },
                     "id": {
                         "type": "string",
@@ -402,7 +403,7 @@ pub fn tool_definitions() -> Value {
                 "properties": {
                     "plugin": {
                         "type": "string",
-                        "description": "Path to the `.clap`, `.vst3`, or `.component` plugin."
+                        "description": "Path to the `.clap`, `.vst3`, `.component`, or `.lv2` plugin."
                     },
                     "id": {
                         "type": "string",

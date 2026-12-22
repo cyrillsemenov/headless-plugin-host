@@ -418,12 +418,29 @@ unsafe extern "C" fn store_cb(
         return Lv2StateStatus::ErrUnknown as u32;
     };
 
-    if context.properties.len() >= limits.max_properties {
+    let existing_idx = context
+        .properties
+        .iter()
+        .position(|property| property.key == key);
+    if existing_idx.is_none() && context.properties.len() >= limits.max_properties {
         context.failed = Some("LV2 state has too many properties".into());
         return Lv2StateStatus::ErrNoSpace as u32;
     }
+
+    let (old_name_bytes, old_total_bytes) = existing_idx
+        .map(|idx| {
+            let old = &context.properties[idx];
+            let old_name = old.key.len() + old.type_uri.len();
+            (old_name, old.value.len() + old_name)
+        })
+        .unwrap_or((0, 0));
+
     let name_bytes = key.len() + type_uri.len();
-    let Some(path_bytes) = context.path_bytes.checked_add(name_bytes) else {
+    let Some(path_bytes) = context
+        .path_bytes
+        .saturating_sub(old_name_bytes)
+        .checked_add(name_bytes)
+    else {
         context.failed = Some("LV2 state property paths exceed the host limit".into());
         return Lv2StateStatus::ErrNoSpace as u32;
     };
@@ -433,6 +450,7 @@ unsafe extern "C" fn store_cb(
     }
     let Some(total_bytes) = context
         .total_bytes
+        .saturating_sub(old_total_bytes)
         .checked_add(size)
         .and_then(|total| total.checked_add(name_bytes))
     else {
@@ -452,12 +470,17 @@ unsafe extern "C" fn store_cb(
         unsafe { std::slice::from_raw_parts(value as *const u8, size) }.to_vec()
     };
 
-    context.properties.push(StateProperty {
+    let property = StateProperty {
         key,
         type_uri,
         flags,
         value,
-    });
+    };
+    if let Some(idx) = existing_idx {
+        context.properties[idx] = property;
+    } else {
+        context.properties.push(property);
+    }
     Lv2StateStatus::Success as u32
 }
 
@@ -1197,6 +1220,71 @@ mod tests {
         )
         .unwrap_err();
         assert!(matches!(err, HostError::StateError(msg) if msg.contains("unknown status code")));
+        Ok(())
+    }
+
+    unsafe extern "C" fn save_duplicate_key(
+        _instance: Lv2Handle,
+        store: Lv2StateStoreFn,
+        handle: Lv2StateHandle,
+        _flags: u32,
+        features: *const *const Lv2Feature,
+    ) -> u32 {
+        let Some(key) = (unsafe { map_uri(features, KEY_URI) }) else {
+            return Lv2StateStatus::ErrNoFeature as u32;
+        };
+        let Some(type_) = (unsafe { map_uri(features, TYPE_URI) }) else {
+            return Lv2StateStatus::ErrNoFeature as u32;
+        };
+        let first = b"first\0";
+        let status = unsafe {
+            store(
+                handle,
+                key,
+                first.as_ptr() as *const c_void,
+                first.len(),
+                type_,
+                0,
+            )
+        };
+        if status != Lv2StateStatus::Success as u32 {
+            return status;
+        }
+        let second = b"second\0";
+        unsafe {
+            store(
+                handle,
+                key,
+                second.as_ptr() as *const c_void,
+                second.len(),
+                type_,
+                0,
+            )
+        }
+    }
+
+    #[test]
+    fn save_deduplicates_overwritten_property_keys() -> HostResult<()> {
+        let save_features = HostFeatures::new(512, 32 * 1024)?;
+        let save_iface = Lv2StateInterface {
+            save: Some(save_duplicate_key),
+            restore: None,
+        };
+        let blob = save(&save_iface, std::ptr::null_mut(), &save_features)?;
+
+        let restore_features = HostFeatures::new(512, 32 * 1024)?;
+        let restore_iface = Lv2StateInterface {
+            save: None,
+            restore: Some(restore_probe),
+        };
+        let mut probe = RestoreProbe::default();
+        restore(
+            &restore_iface,
+            (&mut probe as *mut RestoreProbe).cast(),
+            &restore_features,
+            &blob,
+        )?;
+        assert_eq!(probe.value, b"second\0");
         Ok(())
     }
 
