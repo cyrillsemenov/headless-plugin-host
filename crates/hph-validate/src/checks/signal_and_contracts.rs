@@ -547,6 +547,9 @@ mod tests {
 
     #[test]
     fn test_headroom_and_overload_passes_valid_plugin_archetypes() {
+        let _rt_lock = crate::RT_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         for mode in [
             SyntheticBehavior::Transparent,
             SyntheticBehavior::BrickwallLimiter,
@@ -564,6 +567,9 @@ mod tests {
 
     #[test]
     fn test_headroom_and_overload_catches_auto_mute_dc_latch_and_hang() {
+        let _rt_lock = crate::RT_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let mut mute_plug = SyntheticPlugin::new(SyntheticBehavior::BuggyAutoMute);
         let mute_res = check_headroom_and_overload(&mut mute_plug, 48000.0);
         assert!(!mute_res.passed);

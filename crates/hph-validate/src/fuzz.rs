@@ -555,6 +555,9 @@ mod tests {
 
     #[test]
     fn test_dead_midi_cc_filtering_in_fuzz_and_validate() {
+        let _rt_lock = crate::RT_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let real_hits = Arc::new(AtomicUsize::new(0));
         let dead_hits = Arc::new(AtomicUsize::new(0));
         let mut plug = MidiCcFloodPlugin::new(Arc::clone(&real_hits), Arc::clone(&dead_hits));

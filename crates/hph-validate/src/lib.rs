@@ -16,3 +16,6 @@ pub use types::{
     BenchConfig, BenchmarkReport, DspBenchBlockStats, FuzzConfig, FuzzFailure, FuzzReport,
     ValidationCheckResult, ValidationReport,
 };
+
+#[cfg(test)]
+pub(crate) static RT_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
