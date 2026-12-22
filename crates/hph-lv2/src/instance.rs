@@ -350,7 +350,9 @@ pub struct Lv2PluginInstance {
     control_ports: Vec<u32>,
     control_values: Vec<f32>,
     latency_port: Option<u32>,
-    latency_value: f32,
+    /// Heap-allocated so its address stays stable even if `Lv2PluginInstance`
+    /// is moved by value.
+    latency_value: Box<f32>,
     latency: Option<u32>,
     cv_ports: Vec<u32>,
     cv_buffers: Vec<Vec<f32>>,
@@ -360,8 +362,13 @@ pub struct Lv2PluginInstance {
     atom_output_buffers: Vec<AtomBuffer>,
     atom_sequence_urid: u32,
     atom_chunk_urid: u32,
+    atom_frame_time_urid: u32,
     midi_event_urid: u32,
-    silence: Vec<f32>,
+    /// Read-only zero buffer connected to unconnected audio inputs.
+    silence_in: Vec<f32>,
+    /// Discard buffer connected to unconnected audio outputs so writes never
+    /// contaminate `silence_in`.
+    scratch_out: Vec<f32>,
 }
 
 impl Lv2PluginInstance {
@@ -406,7 +413,7 @@ impl Lv2PluginInstance {
             control_ports: control_ports.into_iter().map(|(index, _)| index).collect(),
             control_values,
             latency_port,
-            latency_value: 0.0,
+            latency_value: Box::new(0.0),
             latency: latency_port.map(|_| 0),
             cv_ports,
             cv_buffers: Vec::new(),
@@ -416,8 +423,10 @@ impl Lv2PluginInstance {
             atom_output_buffers: Vec::new(),
             atom_sequence_urid: 0,
             atom_chunk_urid: 0,
+            atom_frame_time_urid: 0,
             midi_event_urid: 0,
-            silence: Vec::new(),
+            silence_in: Vec::new(),
+            scratch_out: Vec::new(),
         }
     }
 
@@ -519,7 +528,7 @@ impl Lv2PluginInstance {
             unsafe { live.connect_port(index, ptr)? };
         }
         if let Some(index) = self.latency_port {
-            let ptr = (&mut self.latency_value as *mut f32) as *mut c_void;
+            let ptr = (&mut *self.latency_value as *mut f32) as *mut c_void;
             unsafe { live.connect_port(index, ptr)? };
         }
         for (slot, &index) in self.cv_ports.iter().enumerate() {
@@ -631,6 +640,7 @@ impl Lv2PluginInstance {
                 data,
                 self.atom_sequence_urid,
                 self.midi_event_urid,
+                self.atom_frame_time_urid,
                 port,
                 base_offset,
                 out_events,
@@ -819,7 +829,7 @@ impl PluginInstance for Lv2PluginInstance {
             self.instantiated_max_frames = requested_max;
         }
 
-        let (sequence_urid, chunk_urid, midi_event_urid) = {
+        let (sequence_urid, chunk_urid, frame_time_urid, midi_event_urid) = {
             let live = self
                 .live
                 .as_ref()
@@ -827,6 +837,7 @@ impl PluginInstance for Lv2PluginInstance {
             (
                 live.features().urid_map(uri::LV2_ATOM_SEQUENCE)?,
                 live.features().urid_map(uri::LV2_ATOM_CHUNK)?,
+                live.features().urid_map(uri::LV2_ATOM_FRAME_TIME)?,
                 live.features().urid_map(uri::LV2_MIDI_EVENT)?,
             )
         };
@@ -834,11 +845,12 @@ impl PluginInstance for Lv2PluginInstance {
         self.max_frames = requested_max;
         // Control values are deliberately kept across activation so values
         // flushed before activate() are still connected to the live instance.
-        self.latency_value = 0.0;
+        *self.latency_value = 0.0;
         self.latency = self.latency_port.map(|_| 0);
         self.cv_buffers = vec![vec![0.0f32; self.max_frames]; self.cv_ports.len()];
         self.atom_sequence_urid = sequence_urid;
         self.atom_chunk_urid = chunk_urid;
+        self.atom_frame_time_urid = frame_time_urid;
         self.midi_event_urid = midi_event_urid;
         self.atom_input_buffers = atom_input_lengths
             .into_iter()
@@ -848,23 +860,26 @@ impl PluginInstance for Lv2PluginInstance {
             .into_iter()
             .map(AtomBuffer::new)
             .collect();
-        self.silence = vec![0.0f32; self.max_frames];
+        self.silence_in = vec![0.0f32; self.max_frames];
+        self.scratch_out = vec![0.0f32; self.max_frames];
 
-        // Connect all ports before activate(). Audio ports start with the
-        // silence buffer; process() reconnects them to the caller's buffers
-        // before each run. Control/CV/atom/latency ports point at host-owned
-        // storage that remains valid until deactivation.
+        // Connect all ports before activate(). Audio inputs start with the
+        // read-only silence buffer and audio outputs with the discard scratch
+        // buffer; process() reconnects them to the caller's buffers before
+        // each run. Control/CV/atom/latency ports point at host-owned storage
+        // that remains valid until deactivation.
         {
             let live = self
                 .live
                 .as_ref()
                 .ok_or_else(|| HostError::InitError("LV2 instance was not created".into()))?;
-            let silence = self.silence.as_mut_ptr();
+            let silence_in = self.silence_in.as_ptr() as *mut c_void;
             for &index in &self.audio_inputs {
-                unsafe { live.connect_port(index, silence as *mut c_void)? };
+                unsafe { live.connect_port(index, silence_in)? };
             }
+            let scratch_out = self.scratch_out.as_mut_ptr() as *mut c_void;
             for &index in &self.audio_outputs {
-                unsafe { live.connect_port(index, silence as *mut c_void)? };
+                unsafe { live.connect_port(index, scratch_out)? };
             }
         }
         self.connect_static_ports()?;
@@ -891,8 +906,21 @@ impl PluginInstance for Lv2PluginInstance {
         self.atom_output_buffers.clear();
         self.atom_sequence_urid = 0;
         self.atom_chunk_urid = 0;
+        self.atom_frame_time_urid = 0;
         self.midi_event_urid = 0;
         self.activated = false;
+    }
+
+    fn reset(&mut self) {
+        // Per the LV2 core spec, `deactivate()` followed by `activate()`
+        // resets all DSP history while preserving port connections and control
+        // port values.
+        if self.activated {
+            if let Some(live) = &self.live {
+                let _ = live.deactivate();
+                let _ = live.activate();
+            }
+        }
     }
 
     fn start_processing(&mut self) -> HostResult<()> {
@@ -922,6 +950,32 @@ impl PluginInstance for Lv2PluginInstance {
                 "Block size {frames} exceeds activated LV2 maximum of {}",
                 self.max_frames
             )));
+        }
+        for (slot, slice) in buffers
+            .inputs
+            .iter()
+            .take(self.audio_inputs.len())
+            .enumerate()
+        {
+            if slice.len() < frames {
+                return Err(HostError::ProcessError(format!(
+                    "LV2 audio input channel {slot} has {} frames, expected at least {frames}",
+                    slice.len()
+                )));
+            }
+        }
+        for (slot, slice) in buffers
+            .outputs
+            .iter()
+            .take(self.audio_outputs.len())
+            .enumerate()
+        {
+            if slice.len() < frames {
+                return Err(HostError::ProcessError(format!(
+                    "LV2 audio output channel {slot} has {} frames, expected at least {frames}",
+                    slice.len()
+                )));
+            }
         }
 
         // Reject unsupported events before any control value changes so a bad
@@ -990,14 +1044,14 @@ impl PluginInstance for Lv2PluginInstance {
                 })?;
                 for (slot, &index) in self.audio_inputs.iter().enumerate() {
                     let ptr = buffers.inputs.get(slot).map_or_else(
-                        || unsafe { self.silence.as_mut_ptr().add(start) },
+                        || unsafe { self.silence_in.as_ptr().add(start) as *mut f32 },
                         |slice| unsafe { slice.as_ptr().add(start) as *mut f32 },
                     ) as *mut c_void;
                     unsafe { live.connect_port(index, ptr)? };
                 }
                 for (slot, &index) in self.audio_outputs.iter().enumerate() {
                     let ptr = buffers.outputs.get_mut(slot).map_or_else(
-                        || unsafe { self.silence.as_mut_ptr().add(start) },
+                        || unsafe { self.scratch_out.as_mut_ptr().add(start) },
                         |slice| unsafe { slice.as_mut_ptr().add(start) },
                     ) as *mut c_void;
                     unsafe { live.connect_port(index, ptr)? };
@@ -1029,7 +1083,7 @@ impl PluginInstance for Lv2PluginInstance {
         }
 
         if self.latency_port.is_some() {
-            self.latency = Some(self.latency_value.round().max(0.0) as u32);
+            self.latency = Some((*self.latency_value).round().max(0.0) as u32);
         }
         Ok(ProcessStatus::Continue)
     }

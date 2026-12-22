@@ -215,7 +215,7 @@ pub(crate) fn read_sequence(
     midi_port: u16,
     out: &mut Vec<ProcessEvent>,
 ) -> HostResult<()> {
-    read_sequence_window(data, sequence_type, midi_event_type, midi_port, 0, out)
+    read_sequence_window(data, sequence_type, midi_event_type, 0, midi_port, 0, out)
 }
 
 /// Decode an `atom:Sequence` and add `base_offset` to every emitted timestamp.
@@ -223,10 +223,14 @@ pub(crate) fn read_sequence(
 /// Used when a process block was split into sub-blocks: the plugin reports
 /// timestamps relative to the sub-block, and the host rebases them back to the
 /// original block.
+///
+/// Per the LV2 Atom specification, `body.unit` may be either `0` (default) or
+/// the URID of `atom:frameTime` (`frame_time_unit`).
 pub(crate) fn read_sequence_window(
     data: &[u8],
     sequence_type: u32,
     midi_event_type: u32,
+    frame_time_unit: u32,
     midi_port: u16,
     base_offset: u32,
     out: &mut Vec<ProcessEvent>,
@@ -264,9 +268,11 @@ pub(crate) fn read_sequence_window(
     let unit = read_u32(data, 8).ok_or_else(|| {
         HostError::ProcessError("LV2 atom sequence is missing its time unit".into())
     })?;
-    if unit != FRAME_TIME_UNIT {
+    let is_frame_time =
+        unit == FRAME_TIME_UNIT || (frame_time_unit != 0 && unit == frame_time_unit);
+    if !is_frame_time {
         return Err(HostError::Unsupported(format!(
-            "LV2 atom sequence uses unsupported time unit URID {unit}; only audio frames (unit 0) are supported"
+            "LV2 atom sequence uses unsupported time unit URID {unit}; only audio frames (unit 0 or atom:frameTime) are supported"
         )));
     }
 
@@ -794,6 +800,43 @@ mod tests {
     }
 
     #[test]
+    fn accepts_explicit_frame_time_unit_urid() {
+        const FRAME_TIME_URID: u32 = 42;
+        let mut buffer = [0; 64];
+        let len = write_sequence(
+            &mut buffer,
+            SEQUENCE_TYPE,
+            MIDI_TYPE,
+            0,
+            64,
+            &[note_on(5, 0, 0, 60, 1.0)],
+        )
+        .unwrap();
+
+        put_u32(&mut buffer, 8, FRAME_TIME_URID);
+        let mut out = Vec::new();
+        read_sequence_window(
+            &buffer[..len],
+            SEQUENCE_TYPE,
+            MIDI_TYPE,
+            FRAME_TIME_URID,
+            0,
+            0,
+            &mut out,
+        )
+        .unwrap();
+        assert_eq!(out.len(), 1);
+        assert!(matches!(
+            out[0],
+            ProcessEvent::NoteOn {
+                sample_offset: 5,
+                key: 60,
+                ..
+            }
+        ));
+    }
+
+    #[test]
     fn sub_block_windows_filter_and_rebase_events() {
         let events = [note_on(3, 0, 0, 60, 1.0), note_on(40, 0, 0, 61, 1.0)];
         let mut buffer = [0; 96];
@@ -815,7 +858,7 @@ mod tests {
         assert_eq!(i64_at(&buffer, SEQUENCE_HEADER_BYTES), 24);
 
         let mut out = Vec::new();
-        read_sequence_window(&buffer[..len], SEQUENCE_TYPE, MIDI_TYPE, 0, 16, &mut out).unwrap();
+        read_sequence_window(&buffer[..len], SEQUENCE_TYPE, MIDI_TYPE, 0, 0, 16, &mut out).unwrap();
         assert!(matches!(
             out[0],
             ProcessEvent::NoteOn {

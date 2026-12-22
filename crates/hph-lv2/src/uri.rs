@@ -19,6 +19,7 @@ pub const LV2_ATOM_PORT: &str = "http://lv2plug.in/ns/ext/atom#AtomPort";
 pub const LV2_ATOM_NS: &str = "http://lv2plug.in/ns/ext/atom#";
 pub const LV2_ATOM_SEQUENCE: &str = "http://lv2plug.in/ns/ext/atom#Sequence";
 pub const LV2_ATOM_CHUNK: &str = "http://lv2plug.in/ns/ext/atom#Chunk";
+pub const LV2_ATOM_FRAME_TIME: &str = "http://lv2plug.in/ns/ext/atom#frameTime";
 pub const LV2_ATOM_BUFFER_TYPE: &str = "http://lv2plug.in/ns/ext/atom#bufferType";
 pub const LV2_ATOM_SUPPORTS: &str = "http://lv2plug.in/ns/ext/atom#supports";
 pub const LV2_MIDI_NS: &str = "http://lv2plug.in/ns/ext/midi#";
@@ -109,6 +110,7 @@ mod tests {
         assert!(LV2_ATOM_PORT.starts_with("http://lv2plug.in/ns/ext/atom#"));
         assert!(LV2_ATOM_SEQUENCE.starts_with(LV2_ATOM_NS));
         assert!(LV2_ATOM_CHUNK.starts_with(LV2_ATOM_NS));
+        assert!(LV2_ATOM_FRAME_TIME.starts_with(LV2_ATOM_NS));
         assert!(LV2_ATOM_BUFFER_TYPE.starts_with(LV2_ATOM_NS));
         assert!(LV2_ATOM_SUPPORTS.starts_with(LV2_ATOM_NS));
         assert!(LV2_MIDI_EVENT.starts_with(LV2_MIDI_NS));
