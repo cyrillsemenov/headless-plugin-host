@@ -5,13 +5,10 @@ edition.workspace = true
 license.workspace = true
 authors.workspace = true
 
-[dependencies]
+[target.'cfg(target_os = "macos")'.dependencies]
 hph-core.workspace = true
 hph-au-sys.workspace = true
 libloading.workspace = true
-libc.workspace = true
-
-[target.'cfg(target_os = "macos")'.dependencies]
 core-foundation.workspace = true
 objc2.workspace = true
 objc2-foundation.workspace = true
