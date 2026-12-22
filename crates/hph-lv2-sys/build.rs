@@ -24,7 +24,6 @@ fn base_build(target_os: &str) -> cc::Build {
     build.warnings(false);
 
     if build.get_compiler().is_like_msvc() {
-        build.flag("/std:c11");
         build.define("_CRT_SECURE_NO_WARNINGS", None);
         build.define("WIN32_LEAN_AND_MEAN", None);
         build.define("NOMINMAX", None);
