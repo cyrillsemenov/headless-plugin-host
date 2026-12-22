@@ -54,6 +54,28 @@ pub fn dispatch_tool_call(name: &str, args: &Value) -> Value {
         });
     }
 
+    if name == "hph_list" {
+        let mut cli_args = vec!["scan".to_string()];
+        if let Some(fmt) = args.get("format").and_then(|v| v.as_str()) {
+            cli_args.push("--format".into());
+            cli_args.push(fmt.into());
+        }
+        if let Some(paths) = args.get("paths").and_then(|v| v.as_array()) {
+            for p in paths.iter().filter_map(|x| x.as_str()) {
+                cli_args.push("--path".into());
+                cli_args.push(p.into());
+            }
+        }
+        if args.get("probe").and_then(|v| v.as_bool()).unwrap_or(false) {
+            cli_args.push("--probe".into());
+        }
+        let (is_err, text) = run_hph_subcommand_isolated(&cli_args);
+        return json!({
+            "content": [{ "type": "text", "text": text }],
+            "isError": is_err
+        });
+    }
+
     if name == "hph_suite" {
         let action = args.get("action").and_then(|v| v.as_str()).unwrap_or("run");
         let suite_file = args

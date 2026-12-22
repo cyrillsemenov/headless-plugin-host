@@ -5,6 +5,7 @@ pub const MCP_INSTRUCTIONS: &str = r#"# Headless Plugin Host (`hph`) — Agent M
 Use this MCP server whenever you are building, debugging, validating, profiling, or testing audio plugins in **CLAP (`.clap`)**, **VST3 (`.vst3`)**, **Audio Unit v2 (`.component`)**, or **LV2 (`.lv2`)** formats on macOS, Windows, or Linux.
 
 ## Recommended Agent Workflow
+0. **`hph_list` to discover installed plugins**: If you don't know the exact path to a plugin bundle, call `hph_list` (optionally with `format: "clap" | "vst3" | "au" | "lv2"`, custom `paths`, or `probe: true` for individual plugin IDs).
 1. **`hph_inspect` first**: Always inspect the compiled plugin bundle first to discover its exact parameter IDs (`id`), min/max/default ranges, audio/note port counts, and reported latency before passing `params` (`["ID=VALUE"]`) to other tools.
 2. **`hph_validate` after every build**: Run the 8-check automated validation suite to verify ABI vtables, port topology, parameter bounds/text formatting, state save/load determinism, variable block-size invariance (`1, 17, 64, 512`), subnormal/denormal & NaN/Inf health, zero real-time audio-thread heap allocations, and bypass/zipper-noise behavior.
 3. **`hph_analyze` to verify DSP math**:
@@ -157,6 +158,29 @@ pub fn tool_definitions() -> Value {
                         "type": "string",
                         "enum": ["all", "workflow", "measurements", "params", "fuzz", "suite-toml"],
                         "description": "Specific documentation section to retrieve (default: 'all')."
+                    }
+                }
+            }
+        },
+        {
+            "name": "hph_list",
+            "description": "Scan standard OS plugin directories (or custom `paths`) to discover installed CLAP (`.clap`), VST3 (`.vst3`), AUv2 (`.component`), and LV2 (`.lv2`) plugin bundles. Fast and crash-safe by default; set `probe: true` to load each bundle and include individual plugin IDs, names, vendors, and versions.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "format": {
+                        "type": "string",
+                        "enum": ["clap", "vst3", "au", "lv2"],
+                        "description": "Optional plugin format filter."
+                    },
+                    "paths": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Optional custom directories to scan instead of standard OS plugin paths."
+                    },
+                    "probe": {
+                        "type": "boolean",
+                        "description": "Load each discovered bundle to list individual plugin descriptors (default: false)."
                     }
                 }
             }

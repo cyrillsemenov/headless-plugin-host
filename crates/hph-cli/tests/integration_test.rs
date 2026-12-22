@@ -511,3 +511,74 @@ fn hph_fuzz_exercises_lv2_state_corruption() {
         "LV2 fuzz did not exercise corrupt state loads: {stdout}"
     );
 }
+
+#[test]
+fn hph_scan_and_list_discover_lv2_fixture_with_probe() {
+    let fixtures_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../hph-lv2/tests/fixtures");
+
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_hph"))
+        .arg("--json")
+        .arg("list")
+        .arg("--format")
+        .arg("lv2")
+        .arg("--path")
+        .arg(&fixtures_dir)
+        .arg("--probe")
+        .output()
+        .expect("Failed to run hph list");
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "hph list failed: {}\n{stdout}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let report: serde_json::Value = serde_json::from_str(&stdout)
+        .unwrap_or_else(|err| panic!("hph list emitted invalid JSON: {err}\n{stdout}"));
+    assert_eq!(
+        report
+            .get("total_bundles")
+            .and_then(serde_json::Value::as_u64),
+        Some(1),
+        "expected exactly 1 LV2 bundle in fixtures dir: {stdout}"
+    );
+    let bundles = report
+        .get("bundles")
+        .and_then(serde_json::Value::as_array)
+        .unwrap_or_else(|| panic!("missing bundles array: {stdout}"));
+    assert_eq!(
+        bundles[0].get("name").and_then(|v| v.as_str()),
+        Some("phase2")
+    );
+    let plugins = bundles[0]
+        .get("plugins")
+        .and_then(serde_json::Value::as_array)
+        .unwrap_or_else(|| panic!("missing probed plugins array: {stdout}"));
+    assert!(
+        plugins.iter().any(|p| {
+            p.get("id").and_then(|v| v.as_str()) == Some("http://hph.example.org/lv2/phase2#gain")
+        }),
+        "missing phase2#gain descriptor in probed scan output: {stdout}"
+    );
+
+    // Filtering to a different format should find zero bundles in the LV2 fixtures dir.
+    let filtered = std::process::Command::new(env!("CARGO_BIN_EXE_hph"))
+        .arg("--json")
+        .arg("scan")
+        .arg("--format")
+        .arg("clap")
+        .arg("--path")
+        .arg(&fixtures_dir)
+        .output()
+        .expect("Failed to run hph scan --format clap");
+    assert!(filtered.status.success());
+    let filtered_report: serde_json::Value =
+        serde_json::from_slice(&filtered.stdout).expect("valid JSON");
+    assert_eq!(
+        filtered_report
+            .get("total_bundles")
+            .and_then(serde_json::Value::as_u64),
+        Some(0)
+    );
+}

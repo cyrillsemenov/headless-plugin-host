@@ -7,6 +7,7 @@ use cli::{Cli, Commands};
 use commands::{
     dsp_render::{run_analyze, run_datasheet, run_render, run_suite_command},
     inspect_validate::{run_bench, run_fuzz, run_inspect, run_screenshot, run_validate},
+    scan::run_scan,
 };
 
 #[global_allocator]
@@ -146,6 +147,13 @@ fn main() -> Result<()> {
         }
         Commands::Mcp => {
             hph_mcp::run_mcp_stdio_server()?;
+        }
+        Commands::Scan {
+            format,
+            paths,
+            probe,
+        } => {
+            run_scan(format, &paths, probe, cli.json)?;
         }
     }
 

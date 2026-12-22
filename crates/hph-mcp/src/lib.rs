@@ -109,8 +109,9 @@ mod tests {
         let tools = tools_resp["result"]["tools"]
             .as_array()
             .expect("Expected tools array");
-        assert_eq!(tools.len(), 10);
+        assert_eq!(tools.len(), 11);
         assert_eq!(tools[0]["name"], "hph_usage_guide");
+        assert_eq!(tools[1]["name"], "hph_list");
 
         // 3. tools/call hph_usage_guide returns DSP measurement handbook
         let guide_req = json!({

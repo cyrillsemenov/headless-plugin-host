@@ -204,6 +204,27 @@ pub enum Commands {
     },
     /// Start the Model Context Protocol (MCP) JSON-RPC 2.0 server over stdio
     Mcp,
+    /// Scan standard OS plugin directories (or custom paths) to list installed CLAP, VST3, AUv2, and LV2 plugins
+    #[command(visible_alias = "list")]
+    Scan {
+        /// Filter results to a single plugin format
+        #[arg(long, value_enum)]
+        format: Option<ScanFormat>,
+        /// Scan one or more custom directories instead of standard OS plugin paths
+        #[arg(long = "path")]
+        paths: Vec<PathBuf>,
+        /// Load each discovered bundle to list individual plugin IDs, names, vendors, and versions
+        #[arg(long)]
+        probe: bool,
+    },
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, ValueEnum)]
+pub enum ScanFormat {
+    Clap,
+    Vst3,
+    Au,
+    Lv2,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, ValueEnum)]
