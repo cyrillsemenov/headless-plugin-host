@@ -107,6 +107,17 @@ pub trait PluginInstance: PluginGui + PluginContractChecks + Send {
         Vec::new()
     }
 
+    /// Index of the first input note port, if the plugin has one.
+    ///
+    /// This is the value to place in the `port_index` field of
+    /// [`ProcessEvent::NoteOn`] and [`ProcessEvent::NoteOff`].
+    fn note_input_port(&self) -> Option<u16> {
+        self.note_ports()
+            .into_iter()
+            .find(|port| port.is_input)
+            .and_then(|port| u16::try_from(port.index).ok())
+    }
+
     fn params(&self) -> Vec<ParamInfo> {
         Vec::new()
     }

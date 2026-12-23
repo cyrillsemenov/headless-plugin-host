@@ -1,5 +1,5 @@
 name: "Headless Plugin Host (hph)"
-description: "Validate, fuzz-test, analyze DSP, and capture offscreen GUI screenshots of CLAP, VST3, and AUv2 audio plugins."
+description: "Validate, fuzz-test, analyze DSP, and capture offscreen GUI screenshots of CLAP, VST3, AUv2, and LV2 audio plugins."
 author: "Cyrill Semenov"
 branding:
   icon: "sliders"
@@ -7,10 +7,10 @@ branding:
 
 inputs:
   plugin:
-    description: "Path to the `.clap`, `.vst3`, or `.component` (AUv2) plugin bundle or binary."
+    description: "Path to the `.clap`, `.vst3`, `.component` (AUv2), or `.lv2` plugin bundle or binary."
     required: true
   plugin-id:
-    description: "Optional plugin ID if the bundle contains multiple plugins."
+    description: "Optional plugin ID if the bundle contains multiple plugins (e.g. an LV2 plugin URI)."
     required: false
     default: ""
   hph-version:
@@ -38,11 +38,11 @@ inputs:
     required: false
     default: "true"
   analyze-mode:
-    description: "DSP analysis mode (`all`, `spectrum`, `bode`, `thdn`, `imd`, `rt60`, `delay`, `dynamics`, `stereo`, or `none`)."
+    description: "DSP analysis mode (`all`, `spectrum`, `bode`, `thdn`, `thd_sweep`, `freq_sweep`, `imd`, `multitone`, `rt60`, `delay`, `dynamics`, `pda`, `pot_taper`, `hysteresis`, `stereo`, or `none`)."
     required: false
     default: "all"
   params:
-    description: "Optional space-separated `ID=VALUE` parameter overrides for analysis (e.g. `101=1500.0 102=0.5`)."
+    description: "Optional space-separated `ID=VALUE` or `NAME=VALUE` parameter overrides for analysis (e.g. `101=1500.0 102=0.5`)."
     required: false
     default: ""
   screenshot:

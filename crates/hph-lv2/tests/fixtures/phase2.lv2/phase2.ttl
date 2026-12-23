@@ -1,0 +1,43 @@
+@prefix doap: <http://usefulinc.com/ns/doap#> .
+@prefix lv2:  <http://lv2plug.in/ns/lv2core#> .
+
+<http://hph.example.org/lv2/phase2#gain>
+    a lv2:Plugin ;
+    doap:name "Phase 2 Test Gain" ;
+    lv2:minorVersion 1 ;
+    lv2:microVersion 0 ;
+    lv2:port [
+        a lv2:InputPort , lv2:ControlPort ;
+        lv2:index 0 ;
+        lv2:symbol "gain" ;
+        lv2:name "Gain" ;
+        lv2:minimum 0.0 ;
+        lv2:maximum 1.0 ;
+        lv2:default 0.5 ;
+    ] ;
+    lv2:port [
+        a lv2:InputPort , lv2:AudioPort ;
+        lv2:index 1 ;
+        lv2:symbol "in" ;
+        lv2:name "Input" ;
+    ] ;
+    lv2:port [
+        a lv2:OutputPort , lv2:AudioPort ;
+        lv2:index 2 ;
+        lv2:symbol "out" ;
+        lv2:name "Output" ;
+    ] .
+
+<http://hph.example.org/lv2/phase2#gated>
+    a lv2:Plugin ;
+    doap:name "Phase 2 Gated Plugin" ;
+    lv2:requiredFeature <http://hph.example.org/lv2/features#unsupported> ;
+    lv2:port [
+        a lv2:InputPort , lv2:ControlPort ;
+        lv2:index 0 ;
+        lv2:symbol "level" ;
+        lv2:name "Level" ;
+        lv2:minimum 0.0 ;
+        lv2:maximum 1.0 ;
+        lv2:default 0.25 ;
+    ] .

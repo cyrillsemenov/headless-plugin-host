@@ -50,7 +50,11 @@ pub fn scaffold_suite_manifest(
     capture: bool,
 ) -> Result<String> {
     let desc = instance.descriptor().clone();
-    let params = instance.params();
+    let params: Vec<_> = instance
+        .params()
+        .into_iter()
+        .filter(|p| !p.is_dead_midi_cc())
+        .collect();
 
     let mut out = String::with_capacity(4096);
     let _ = writeln!(

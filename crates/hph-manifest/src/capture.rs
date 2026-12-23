@@ -80,17 +80,35 @@ pub fn find_param_info<'a>(infos: &'a [ParamInfo], query: &str) -> Result<&'a Pa
     }
 
     let q_lower = query.to_ascii_lowercase();
-    if let Some(exact) = infos
+    let active_infos: Vec<&ParamInfo> = infos.iter().filter(|p| !p.is_dead_midi_cc()).collect();
+    if let Some(exact) = active_infos
         .iter()
+        .copied()
         .find(|p| p.name.to_ascii_lowercase() == q_lower)
+        .or_else(|| {
+            infos
+                .iter()
+                .find(|p| p.name.to_ascii_lowercase() == q_lower)
+        })
     {
         return Ok(exact);
     }
 
-    let substr_matches: Vec<&ParamInfo> = infos
-        .iter()
-        .filter(|p| p.name.to_ascii_lowercase().contains(&q_lower))
-        .collect();
+    let substr_matches: Vec<&ParamInfo> = {
+        let active_sub: Vec<&ParamInfo> = active_infos
+            .iter()
+            .copied()
+            .filter(|p| p.name.to_ascii_lowercase().contains(&q_lower))
+            .collect();
+        if !active_sub.is_empty() {
+            active_sub
+        } else {
+            infos
+                .iter()
+                .filter(|p| p.name.to_ascii_lowercase().contains(&q_lower))
+                .collect()
+        }
+    };
     match substr_matches.len() {
         1 => Ok(substr_matches[0]),
         0 => {

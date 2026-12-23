@@ -13,6 +13,9 @@ pub fn check_parameters_contract(plugin: &dyn PluginInstance) -> ValidationCheck
     let mut warnings = Vec::new();
     let mut ids = HashSet::new();
     let mut bypass_count = 0;
+    let mut audited_active = 0usize;
+    let mut audited_text = 0usize;
+    let skipped_midi_cc = params.iter().filter(|p| p.is_dead_midi_cc()).count();
 
     for p in &params {
         if !ids.insert(p.id) {
@@ -35,7 +38,11 @@ pub fn check_parameters_contract(plugin: &dyn PluginInstance) -> ValidationCheck
         if p.flags.is_bypass {
             bypass_count += 1;
         }
-        if ids.len() <= 64 {
+        if p.is_dead_midi_cc() {
+            continue;
+        }
+        audited_active += 1;
+        if audited_active <= 64 {
             if let Some(val) = plugin.get_param_value(p.id) {
                 if val < p.min_value - 1e-6 || val > p.max_value + 1e-6 {
                     warnings.push(format!(
@@ -54,7 +61,8 @@ pub fn check_parameters_contract(plugin: &dyn PluginInstance) -> ValidationCheck
 
         // Test value_to_text at min, default, max on the first 32 user parameters
         // (avoids 6,000+ wrapper calls on plugins with 2,000+ proxy MIDI CC / VST2 wrapper slots)
-        if ids.len() <= 32 && super::is_safe_restore_param(p) {
+        if audited_text < 32 && super::is_safe_restore_param(p) {
+            audited_text += 1;
             for probe_v in [p.min_value, p.default_value, p.max_value] {
                 if let Some(txt) = plugin.param_value_to_text(p.id, probe_v) {
                     let _ = plugin.param_text_to_value(p.id, &txt);
@@ -74,12 +82,21 @@ pub fn check_parameters_contract(plugin: &dyn PluginInstance) -> ValidationCheck
         ));
     }
 
+    let details = if skipped_midi_cc > 0 {
+        format!(
+            "Audited {} active parameters (skipped {} non-automatable MIDI CC params)",
+            audited_active, skipped_midi_cc
+        )
+    } else {
+        format!("Audited {} parameters", params.len())
+    };
+
     ValidationCheckResult {
         category: "Parameters".into(),
         name: "Parameter Bounds, Uniqueness & Text Formatting".into(),
         passed,
         duration_ms: t0.elapsed().as_secs_f64() * 1e3,
-        details: format!("Audited {} parameters", params.len()),
+        details,
         warnings,
     }
 }
@@ -107,14 +124,19 @@ pub fn check_state_and_reset_determinism(
         n_frames,
     );
     let in_bufs = vec![stim; in_ch];
-    let note_events = vec![ProcessEvent::NoteOn {
-        sample_offset: 0,
-        port_index: 0,
-        channel: 0,
-        key: 60,
-        note_id: 1,
-        velocity: 0.8,
-    }];
+    let note_events = plugin
+        .note_input_port()
+        .map(|port_index| {
+            vec![ProcessEvent::NoteOn {
+                sample_offset: 0,
+                port_index,
+                channel: 0,
+                key: 60,
+                note_id: 1,
+                velocity: 0.8,
+            }]
+        })
+        .unwrap_or_default();
 
     if let Err(e) = plugin.activate(sample_rate, 1, 4096) {
         passed = false;

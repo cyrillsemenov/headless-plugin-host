@@ -54,6 +54,28 @@ pub fn dispatch_tool_call(name: &str, args: &Value) -> Value {
         });
     }
 
+    if name == "hph_list" {
+        let mut cli_args = vec!["scan".to_string()];
+        if let Some(fmt) = args.get("format").and_then(|v| v.as_str()) {
+            cli_args.push("--format".into());
+            cli_args.push(fmt.into());
+        }
+        if let Some(paths) = args.get("paths").and_then(|v| v.as_array()) {
+            for p in paths.iter().filter_map(|x| x.as_str()) {
+                cli_args.push("--path".into());
+                cli_args.push(p.into());
+            }
+        }
+        if args.get("probe").and_then(|v| v.as_bool()).unwrap_or(false) {
+            cli_args.push("--probe".into());
+        }
+        let (is_err, text) = run_hph_subcommand_isolated(&cli_args);
+        return json!({
+            "content": [{ "type": "text", "text": text }],
+            "isError": is_err
+        });
+    }
+
     if name == "hph_suite" {
         let action = args.get("action").and_then(|v| v.as_str()).unwrap_or("run");
         let suite_file = args
@@ -159,6 +181,182 @@ pub fn dispatch_tool_call(name: &str, args: &Value) -> Value {
         });
     }
 
+    if name == "hph_sweep" {
+        let action = args
+            .get("action")
+            .and_then(|v| v.as_str())
+            .unwrap_or("analyze");
+        let Some(plug) = args.get("plugin").and_then(|v| v.as_str()) else {
+            return json!({
+                "content": [{ "type": "text", "text": "Missing required argument: 'plugin'" }],
+                "isError": true
+            });
+        };
+        let mut cli_args = vec!["sweep".to_string(), action.to_string(), plug.to_string()];
+        if action == "compare" {
+            let Some(plug_b) = args.get("plugin_b").and_then(|v| v.as_str()) else {
+                return json!({
+                    "content": [{ "type": "text", "text": "Missing required argument: 'plugin_b' for compare sweep" }],
+                    "isError": true
+                });
+            };
+            cli_args.push(plug_b.into());
+            if let Some(id_a) = args.get("id").and_then(|v| v.as_str()) {
+                cli_args.push("--id-a".into());
+                cli_args.push(id_a.into());
+            }
+            if let Some(id_b) = args.get("id_b").and_then(|v| v.as_str()) {
+                cli_args.push("--id-b".into());
+                cli_args.push(id_b.into());
+            }
+            if let Some(pa) = args.get("params").and_then(|v| v.as_array()) {
+                for p in pa.iter().filter_map(|x| x.as_str()) {
+                    cli_args.push("--param-a".into());
+                    cli_args.push(p.into());
+                }
+            }
+            if let Some(pb) = args.get("params_b").and_then(|v| v.as_array()) {
+                for p in pb.iter().filter_map(|x| x.as_str()) {
+                    cli_args.push("--param-b".into());
+                    cli_args.push(p.into());
+                }
+            }
+            if let Some(align) = args.get("align_input_knee").and_then(|v| v.as_str()) {
+                cli_args.push("--align-input-knee".into());
+                cli_args.push(align.into());
+            }
+        } else {
+            if let Some(mode) = args.get("mode").and_then(|v| v.as_str()) {
+                cli_args.push(mode.into());
+            }
+            if let Some(id) = args.get("id").and_then(|v| v.as_str()) {
+                cli_args.push("--id".into());
+                cli_args.push(id.into());
+            }
+            if let Some(pa) = args.get("params").and_then(|v| v.as_array()) {
+                for p in pa.iter().filter_map(|x| x.as_str()) {
+                    cli_args.push("--param".into());
+                    cli_args.push(p.into());
+                }
+            }
+        }
+        if let Some(sweeps) = args.get("sweeps").and_then(|v| v.as_array()) {
+            for s in sweeps.iter().filter_map(|x| x.as_str()) {
+                cli_args.push("--sweep".into());
+                cli_args.push(s.into());
+            }
+        }
+        if let Some(sr) = args.get("sample_rate").and_then(|v| v.as_f64()) {
+            cli_args.push("--sample-rate".into());
+            cli_args.push(sr.to_string());
+        }
+        if let Some(freq) = args.get("freq").and_then(|v| v.as_f64()) {
+            cli_args.push("--freq".into());
+            cli_args.push(freq.to_string());
+        }
+        if let Some(amp_db) = args.get("amp_dbfs").and_then(|v| v.as_f64()) {
+            cli_args.push(format!("--amp-dbfs={amp_db}"));
+        }
+        if let Some(step_db) = args.get("step_db").and_then(|v| v.as_f64()) {
+            cli_args.push("--step-db".into());
+            cli_args.push(step_db.to_string());
+        }
+        let (is_err, text) = run_hph_subcommand_isolated(&cli_args);
+        return json!({
+            "content": [{ "type": "text", "text": text }],
+            "isError": is_err
+        });
+    }
+
+    if name == "hph_compare" {
+        let Some(plug_a) = args.get("plugin_a").and_then(|v| v.as_str()) else {
+            return json!({
+                "content": [{ "type": "text", "text": "Missing required argument: 'plugin_a'" }],
+                "isError": true
+            });
+        };
+        let Some(plug_b) = args.get("plugin_b").and_then(|v| v.as_str()) else {
+            return json!({
+                "content": [{ "type": "text", "text": "Missing required argument: 'plugin_b'" }],
+                "isError": true
+            });
+        };
+        let mut cli_args = vec![
+            "compare".to_string(),
+            plug_a.to_string(),
+            plug_b.to_string(),
+        ];
+        if let Some(id_a) = args.get("id_a").and_then(|v| v.as_str()) {
+            cli_args.push("--id-a".into());
+            cli_args.push(id_a.into());
+        }
+        if let Some(id_b) = args.get("id_b").and_then(|v| v.as_str()) {
+            cli_args.push("--id-b".into());
+            cli_args.push(id_b.into());
+        }
+        if let Some(sr) = args.get("sample_rate").and_then(|v| v.as_f64()) {
+            cli_args.push("--sample-rate".into());
+            cli_args.push(sr.to_string());
+        }
+        if let Some(freq) = args.get("freq").and_then(|v| v.as_f64()) {
+            cli_args.push("--freq".into());
+            cli_args.push(freq.to_string());
+        }
+        if let Some(amp_db) = args.get("amp_dbfs").and_then(|v| v.as_f64()) {
+            cli_args.push(format!("--amp-dbfs={amp_db}"));
+        }
+        if let Some(step_db) = args.get("step_db").and_then(|v| v.as_f64()) {
+            cli_args.push("--step-db".into());
+            cli_args.push(step_db.to_string());
+        }
+        if let Some(in_wav) = args.get("input_wav").and_then(|v| v.as_str()) {
+            cli_args.push("--input-wav".into());
+            cli_args.push(in_wav.into());
+        }
+        if let Some(align) = args.get("align_input_knee").and_then(|v| v.as_str()) {
+            cli_args.push("--align-input-knee".into());
+            cli_args.push(align.into());
+        }
+        if let Some(trim_db) = args.get("input_trim_b_db").and_then(|v| v.as_f64()) {
+            cli_args.push(format!("--input-trim-b-db={trim_db}"));
+        }
+        if let Some(tpa) = args.get("taper_param_a").and_then(|v| v.as_str()) {
+            cli_args.push("--taper-param-a".into());
+            cli_args.push(tpa.into());
+        }
+        if let Some(tpb) = args.get("taper_param_b").and_then(|v| v.as_str()) {
+            cli_args.push("--taper-param-b".into());
+            cli_args.push(tpb.into());
+        }
+        if let Some(tp) = args.get("taper_points").and_then(|v| v.as_u64()) {
+            cli_args.push("--taper-points".into());
+            cli_args.push(tp.to_string());
+        }
+        if let Some(sweeps) = args.get("sweeps").and_then(|v| v.as_array()) {
+            for s in sweeps.iter().filter_map(|x| x.as_str()) {
+                cli_args.push("--sweep".into());
+                cli_args.push(s.into());
+            }
+        }
+        if let Some(pa) = args.get("params_a").and_then(|v| v.as_array()) {
+            for p in pa.iter().filter_map(|x| x.as_str()) {
+                cli_args.push("--param-a".into());
+                cli_args.push(p.into());
+            }
+        }
+        if let Some(pb) = args.get("params_b").and_then(|v| v.as_array()) {
+            for p in pb.iter().filter_map(|x| x.as_str()) {
+                cli_args.push("--param-b".into());
+                cli_args.push(p.into());
+            }
+        }
+        let (is_err, text) = run_hph_subcommand_isolated(&cli_args);
+        return json!({
+            "content": [{ "type": "text", "text": text }],
+            "isError": is_err
+        });
+    }
+
     let plugin = match args.get("plugin").and_then(|v| v.as_str()) {
         Some(p) => p.to_string(),
         None => {
@@ -177,6 +375,13 @@ pub fn dispatch_tool_call(name: &str, args: &Value) -> Value {
             if let Some(id) = args.get("id").and_then(|v| v.as_str()) {
                 cli_args.push("--id".into());
                 cli_args.push(id.into());
+            }
+            if args
+                .get("include_midi_cc")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false)
+            {
+                cli_args.push("--include-midi-cc".into());
             }
         }
         "hph_validate" => {
@@ -208,6 +413,13 @@ pub fn dispatch_tool_call(name: &str, args: &Value) -> Value {
                 cli_args.push("--freq".into());
                 cli_args.push(freq.to_string());
             }
+            if let Some(amp_db) = args.get("amp_dbfs").and_then(|v| v.as_f64()) {
+                cli_args.push(format!("--amp-dbfs={amp_db}"));
+            }
+            if let Some(step_db) = args.get("step_db").and_then(|v| v.as_f64()) {
+                cli_args.push("--step-db".into());
+                cli_args.push(step_db.to_string());
+            }
             if let Some(tail) = args.get("tail_sec").and_then(|v| v.as_f64()) {
                 cli_args.push("--tail-sec".into());
                 cli_args.push(tail.to_string());
@@ -218,6 +430,36 @@ pub fn dispatch_tool_call(name: &str, args: &Value) -> Value {
                         cli_args.push("--param".into());
                         cli_args.push(s.into());
                     }
+                }
+            }
+            if let Some(f1) = args.get("f1").and_then(|v| v.as_f64()) {
+                cli_args.push("--f1".into());
+                cli_args.push(f1.to_string());
+            }
+            if let Some(f2) = args.get("f2").and_then(|v| v.as_f64()) {
+                cli_args.push("--f2".into());
+                cli_args.push(f2.to_string());
+            }
+            if let Some(r) = args.get("imd_ratio").and_then(|v| v.as_f64()) {
+                cli_args.push("--imd-ratio".into());
+                cli_args.push(r.to_string());
+            }
+            if let Some(p) = args.get("imd_preset").and_then(|v| v.as_str()) {
+                cli_args.push("--imd-preset".into());
+                cli_args.push(p.into());
+            }
+            if let Some(sp) = args.get("sweep_param").and_then(|v| v.as_str()) {
+                cli_args.push("--sweep-param".into());
+                cli_args.push(sp.into());
+            }
+            if let Some(pts) = args.get("points").and_then(|v| v.as_u64()) {
+                cli_args.push("--points".into());
+                cli_args.push(pts.to_string());
+            }
+            if let Some(sweeps) = args.get("sweeps").and_then(|v| v.as_array()) {
+                for s in sweeps.iter().filter_map(|x| x.as_str()) {
+                    cli_args.push("--sweep".into());
+                    cli_args.push(s.into());
                 }
             }
         }
@@ -261,6 +503,27 @@ pub fn dispatch_tool_call(name: &str, args: &Value) -> Value {
             }
             if args.get("gui").and_then(|v| v.as_bool()).unwrap_or(false) {
                 cli_args.push("--gui".into());
+            }
+            if let Some(params) = args.get("params").and_then(|v| v.as_array()) {
+                for p in params.iter().filter_map(|x| x.as_str()) {
+                    cli_args.push("--param".into());
+                    cli_args.push(p.into());
+                }
+            }
+            if let Some(sig) = args.get("signal").and_then(|v| v.as_str()) {
+                cli_args.push("--signal".into());
+                cli_args.push(sig.into());
+            }
+            if let Some(amp_db) = args.get("amp_dbfs").and_then(|v| v.as_f64()) {
+                cli_args.push(format!("--amp-dbfs={amp_db}"));
+            }
+            if let Some(freq) = args.get("freq").and_then(|v| v.as_f64()) {
+                cli_args.push("--freq".into());
+                cli_args.push(freq.to_string());
+            }
+            if let Some(in_wav) = args.get("input_wav").and_then(|v| v.as_str()) {
+                cli_args.push("--input-wav".into());
+                cli_args.push(in_wav.into());
             }
         }
         "hph_render" => {
@@ -312,6 +575,36 @@ pub fn dispatch_tool_call(name: &str, args: &Value) -> Value {
                         cli_args.push("--param".into());
                         cli_args.push(s.into());
                     }
+                }
+            }
+            if let Some(f1) = args.get("f1").and_then(|v| v.as_f64()) {
+                cli_args.push("--f1".into());
+                cli_args.push(f1.to_string());
+            }
+            if let Some(f2) = args.get("f2").and_then(|v| v.as_f64()) {
+                cli_args.push("--f2".into());
+                cli_args.push(f2.to_string());
+            }
+            if let Some(r) = args.get("imd_ratio").and_then(|v| v.as_f64()) {
+                cli_args.push("--imd-ratio".into());
+                cli_args.push(r.to_string());
+            }
+            if let Some(p) = args.get("imd_preset").and_then(|v| v.as_str()) {
+                cli_args.push("--imd-preset".into());
+                cli_args.push(p.into());
+            }
+            if let Some(sp) = args.get("sweep_param").and_then(|v| v.as_str()) {
+                cli_args.push("--sweep-param".into());
+                cli_args.push(sp.into());
+            }
+            if let Some(pts) = args.get("points").and_then(|v| v.as_u64()) {
+                cli_args.push("--points".into());
+                cli_args.push(pts.to_string());
+            }
+            if let Some(sweeps) = args.get("sweeps").and_then(|v| v.as_array()) {
+                for s in sweeps.iter().filter_map(|x| x.as_str()) {
+                    cli_args.push("--sweep".into());
+                    cli_args.push(s.into());
                 }
             }
         }
@@ -376,12 +669,54 @@ pub fn dispatch_tool_call(name: &str, args: &Value) -> Value {
                 cli_args.push("--reference".into());
                 cli_args.push(ref_plug.into());
             }
+            if let Some(ref_id) = args.get("ref_id").and_then(|v| v.as_str()) {
+                cli_args.push("--ref-id".into());
+                cli_args.push(ref_id.into());
+            }
+            if let Some(ref_params) = args.get("ref_params").and_then(|v| v.as_array()) {
+                for p in ref_params {
+                    if let Some(s) = p.as_str() {
+                        cli_args.push("--ref-param".into());
+                        cli_args.push(s.into());
+                    }
+                }
+            }
             if let Some(params) = args.get("params").and_then(|v| v.as_array()) {
                 for p in params {
                     if let Some(s) = p.as_str() {
                         cli_args.push("--param".into());
                         cli_args.push(s.into());
                     }
+                }
+            }
+            if let Some(f1) = args.get("f1").and_then(|v| v.as_f64()) {
+                cli_args.push("--f1".into());
+                cli_args.push(f1.to_string());
+            }
+            if let Some(f2) = args.get("f2").and_then(|v| v.as_f64()) {
+                cli_args.push("--f2".into());
+                cli_args.push(f2.to_string());
+            }
+            if let Some(r) = args.get("imd_ratio").and_then(|v| v.as_f64()) {
+                cli_args.push("--imd-ratio".into());
+                cli_args.push(r.to_string());
+            }
+            if let Some(p) = args.get("imd_preset").and_then(|v| v.as_str()) {
+                cli_args.push("--imd-preset".into());
+                cli_args.push(p.into());
+            }
+            if let Some(sp) = args.get("sweep_param").and_then(|v| v.as_str()) {
+                cli_args.push("--sweep-param".into());
+                cli_args.push(sp.into());
+            }
+            if let Some(pts) = args.get("points").and_then(|v| v.as_u64()) {
+                cli_args.push("--points".into());
+                cli_args.push(pts.to_string());
+            }
+            if let Some(sweeps) = args.get("sweeps").and_then(|v| v.as_array()) {
+                for s in sweeps.iter().filter_map(|x| x.as_str()) {
+                    cli_args.push("--sweep".into());
+                    cli_args.push(s.into());
                 }
             }
         }

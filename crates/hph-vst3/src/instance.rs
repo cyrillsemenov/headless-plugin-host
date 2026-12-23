@@ -512,8 +512,12 @@ impl PluginInstance for Vst3PluginInstance {
             let _ = (self.processor.process)(self.processor.as_void(), &mut data);
         }
 
-        for i in 0..self.out_param_changes.active_count {
-            let q = &self.out_param_changes.queues[i];
+        for q in self
+            .out_param_changes
+            .queues
+            .iter()
+            .take(self.out_param_changes.active_count)
+        {
             for &(offset, val) in &q.points {
                 out_events.push(ProcessEvent::ParamValue {
                     sample_offset: offset.max(0) as u32,

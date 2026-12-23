@@ -5,8 +5,10 @@ use anyhow::Result;
 use clap::Parser;
 use cli::{Cli, Commands};
 use commands::{
-    dsp_render::{run_analyze, run_datasheet, run_render, run_suite_command},
+    dsp_render::{run_analyze, run_compare, run_datasheet, run_render, run_suite_command},
     inspect_validate::{run_bench, run_fuzz, run_inspect, run_screenshot, run_validate},
+    scan::run_scan,
+    sweep::run_sweep_command,
 };
 
 #[global_allocator]
@@ -17,8 +19,12 @@ fn main() -> Result<()> {
     let cli = Cli::parse();
 
     match cli.command {
-        Commands::Inspect { plugin, id } => {
-            run_inspect(&plugin, id.as_deref(), cli.json)?;
+        Commands::Inspect {
+            plugin,
+            id,
+            include_midi_cc,
+        } => {
+            run_inspect(&plugin, id.as_deref(), include_midi_cc, cli.json)?;
         }
         Commands::Validate {
             plugin,
@@ -32,8 +38,24 @@ fn main() -> Result<()> {
             id,
             blocks,
             gui,
+            params,
+            signal,
+            amp_dbfs,
+            freq,
+            input_wav,
         } => {
-            run_bench(&plugin, id.as_deref(), blocks, gui, cli.json)?;
+            run_bench(
+                &plugin,
+                id.as_deref(),
+                blocks,
+                gui,
+                &params,
+                signal,
+                amp_dbfs,
+                freq,
+                input_wav.as_deref(),
+                cli.json,
+            )?;
         }
         Commands::Render {
             plugin,
@@ -71,8 +93,17 @@ fn main() -> Result<()> {
             mode,
             sample_rate,
             freq,
+            amp_dbfs,
+            step_db,
             tail_sec,
             params,
+            f1,
+            f2,
+            imd_ratio,
+            imd_preset,
+            sweep_param,
+            points,
+            sweeps,
         } => {
             run_analyze(
                 &plugin,
@@ -80,10 +111,62 @@ fn main() -> Result<()> {
                 mode,
                 sample_rate,
                 freq,
+                amp_dbfs,
+                step_db,
                 tail_sec,
                 &params,
+                f1,
+                f2,
+                imd_ratio,
+                imd_preset,
+                sweep_param.as_deref(),
+                points,
+                &sweeps,
                 cli.json,
             )?;
+        }
+        Commands::Compare {
+            plugin_a,
+            plugin_b,
+            id_a,
+            id_b,
+            params_a,
+            params_b,
+            sample_rate,
+            freq,
+            amp_dbfs,
+            step_db,
+            align_input_knee,
+            input_trim_b_db,
+            taper_param_a,
+            taper_param_b,
+            taper_points,
+            input_wav,
+            sweeps,
+        } => {
+            run_compare(
+                &plugin_a,
+                &plugin_b,
+                id_a.as_deref(),
+                id_b.as_deref(),
+                &params_a,
+                &params_b,
+                sample_rate,
+                freq,
+                amp_dbfs,
+                step_db,
+                align_input_knee,
+                input_trim_b_db,
+                taper_param_a.as_deref(),
+                taper_param_b.as_deref(),
+                taper_points,
+                input_wav.as_deref(),
+                &sweeps,
+                cli.json,
+            )?;
+        }
+        Commands::Sweep { action } => {
+            run_sweep_command(&action, cli.json)?;
         }
         Commands::Fuzz {
             plugin,
@@ -131,6 +214,8 @@ fn main() -> Result<()> {
             sample_rate,
             sweep_param,
             reference,
+            ref_id,
+            ref_params,
             params,
         } => {
             run_datasheet(
@@ -140,12 +225,21 @@ fn main() -> Result<()> {
                 sample_rate,
                 sweep_param,
                 reference.as_deref(),
+                ref_id.as_deref(),
+                &ref_params,
                 &params,
                 cli.json,
             )?;
         }
         Commands::Mcp => {
             hph_mcp::run_mcp_stdio_server()?;
+        }
+        Commands::Scan {
+            format,
+            paths,
+            probe,
+        } => {
+            run_scan(format, &paths, probe, cli.json)?;
         }
     }
 

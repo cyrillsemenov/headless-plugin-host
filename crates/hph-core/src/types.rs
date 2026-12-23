@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 pub enum PluginFormat {
     Clap,
     Vst3,
+    Lv2,
     AuV2,
 }
 
@@ -84,6 +85,22 @@ pub struct ParamInfo {
     pub max_value: f64,
     pub default_value: f64,
     pub flags: ParamFlags,
+}
+
+impl ParamInfo {
+    /// True if this parameter is a VST3/JUCE MIDI CC proxy slot (`"MIDI CC ..."` or `'mc\0\0'` ID prefix `0x6D63_xxxx`).
+    pub fn is_midi_cc_proxy(&self) -> bool {
+        let name_lc = self.name.trim().to_ascii_lowercase();
+        name_lc.starts_with("midi cc")
+            || name_lc.contains("midi cc ")
+            || (self.id & 0xFFFF_0000) == 0x6D63_0000
+    }
+
+    /// True if this parameter is a non-automatable / hidden / readonly MIDI CC proxy that should be skipped by default.
+    pub fn is_dead_midi_cc(&self) -> bool {
+        self.is_midi_cc_proxy()
+            && (!self.flags.is_automatable || self.flags.is_hidden || self.flags.is_readonly)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

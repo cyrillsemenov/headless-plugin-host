@@ -5,5 +5,5 @@ edition.workspace = true
 license.workspace = true
 links = "vst3"
 
-[dependencies]
-libc.workspace = true
+[lints]
+workspace = true

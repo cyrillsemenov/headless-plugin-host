@@ -5,12 +5,10 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-hph-core.workspace = true
 rustfft.workspace = true
 realfft.workspace = true
 hound.workspace = true
 serde.workspace = true
-thiserror.workspace = true
 anyhow.workspace = true
 
 [lints]

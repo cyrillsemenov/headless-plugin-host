@@ -6,6 +6,9 @@ members = [
     "crates/hph-clap",
     "crates/hph-vst3-sys",
     "crates/hph-vst3",
+    "crates/hph-lv2-sys",
+    "crates/hph-lv2",
+    "crates/hph-lv2-test-plugin",
     "crates/hph-au-sys",
     "crates/hph-au",
     "crates/hph-dsp",
@@ -31,6 +34,8 @@ hph-clap-sys = { path = "crates/hph-clap-sys" }
 hph-clap = { path = "crates/hph-clap" }
 hph-vst3-sys = { path = "crates/hph-vst3-sys" }
 hph-vst3 = { path = "crates/hph-vst3" }
+hph-lv2-sys = { path = "crates/hph-lv2-sys" }
+hph-lv2 = { path = "crates/hph-lv2" }
 hph-au-sys = { path = "crates/hph-au-sys" }
 hph-au = { path = "crates/hph-au" }
 hph-dsp = { path = "crates/hph-dsp" }
@@ -44,7 +49,6 @@ hph-mcp = { path = "crates/hph-mcp" }
 clap = { version = "4.5", features = ["derive"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
-toml = "0.8"
 toml_edit = "0.22"
 anyhow = "1.0"
 thiserror = "2.0"
@@ -57,7 +61,6 @@ libc = "0.2"
 objc2 = "0.5"
 objc2-foundation = { version = "0.2", features = ["all"] }
 objc2-app-kit = { version = "0.2", features = ["all"] }
-core-graphics = "0.24"
 core-foundation = "0.10"
 
 [workspace.lints.clippy]

@@ -57,6 +57,10 @@ pub enum SignalSpec {
         end_hz: f64,
         amplitude: f64,
     },
+    GuitarPluck {
+        freq_hz: f64,
+        amplitude: f64,
+    },
 }
 
 #[inline]
@@ -250,6 +254,39 @@ pub fn generate_signal(spec: &SignalSpec, sample_rate: f64, num_frames: usize) -
                 let t = (n as f64) / sample_rate;
                 let phase = k * ((t / duration_sec * ratio).exp() - 1.0);
                 *s = (amplitude * phase.sin()) as f32;
+            }
+        }
+        SignalSpec::GuitarPluck { freq_hz, amplitude } => {
+            // Deterministic E-power-chord + decaying harmonics with 2 ms pick transient
+            let base = freq_hz.clamp(40.0, sample_rate * 0.15);
+            let chord_ratios = [1.0, 1.498_307, 2.0];
+            let mut raw = vec![0.0f64; num_frames];
+            let mut max_abs = 1e-12_f64;
+            for (n, dst) in raw.iter_mut().enumerate() {
+                let t = (n as f64) / sample_rate;
+                let pick_env = 1.0 - (-t / 0.002).exp();
+                let body_env = (-t / 0.35).exp();
+                let mut sum = 0.0;
+                for (ci, &cr) in chord_ratios.iter().enumerate() {
+                    let f_note = base * cr;
+                    let chord_w = 1.0 / (1.0 + 0.3 * (ci as f64));
+                    for k in 1..=8 {
+                        let fh = f_note * (k as f64);
+                        if fh >= sample_rate * 0.45 {
+                            break;
+                        }
+                        let damp = (-t * (1.5 + 1.2 * (k as f64))).exp();
+                        let amp_k = chord_w * damp / (k as f64).powf(0.85);
+                        sum += amp_k * (2.0 * PI * fh * t + 0.37 * (k as f64)).sin();
+                    }
+                }
+                let val = pick_env * body_env * sum;
+                *dst = val;
+                max_abs = max_abs.max(val.abs());
+            }
+            let scale = amplitude / max_abs;
+            for (dst, &v) in out.iter_mut().zip(raw.iter()) {
+                *dst = (v * scale) as f32;
             }
         }
     }

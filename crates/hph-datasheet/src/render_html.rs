@@ -32,6 +32,7 @@ pub fn build_printable_html_datasheet(
     instrument_sweep: Option<&InstrumentSweepReport>,
     sweep_traces: &[SweepTraceSnapshot],
     ref_snap: Option<&SweepTraceSnapshot>,
+    ref_comparison: Option<&CompareReport>,
 ) -> String {
     let active_sources: Vec<&SweepTraceSnapshot> = if !sweep_traces.is_empty() {
         sweep_traces.iter().collect()
@@ -662,25 +663,91 @@ pub fn build_printable_html_datasheet(
         Some(t) => format!("{t:.1} dBFS"),
         None => "N/A (Linear)".to_string(),
     };
+    let knee_str = match primary.dynamics.knee_width_db {
+        Some(k) => format!("{k:.1} dB"),
+        None => "N/A".to_string(),
+    };
+    let pda_str = match primary.dynamics.pda {
+        Some(ref p) => format!(
+            "{:.2}x ({:.1}/{:.1} ms)",
+            p.pda_ratio, p.release_short_ms, p.release_long_ms
+        ),
+        None => "N/A".to_string(),
+    };
+    let ratio_gr_str: String = primary
+        .dynamics
+        .ratio_at_gr
+        .iter()
+        .filter_map(|r| r.ratio.map(|rv| format!("{:.0}dB={:.1}:1", r.gr_db, rv)))
+        .collect::<Vec<_>>()
+        .join(", ");
     let _ = writeln!(
         html,
         r#"  <div class="section">
     <h2 class="section-title">3. Dynamics Transfer Curve &amp; Headroom Overdrive (-48 dBFS to +24 dBFS)</h2>
     <div style="margin-bottom:8px;color:#334155;">
-      <strong>Estimated Ratio:</strong> <code>{:.2}:1</code> &nbsp;|&nbsp;
-      <strong>Threshold Knee:</strong> <code>{}</code> &nbsp;|&nbsp;
-      <strong>Max Tone-Burst GR:</strong> <code>{:.2} dB</code> &nbsp;|&nbsp;
-      <strong>Attack (10–90%):</strong> <code>{:.2} ms</code> &nbsp;|&nbsp;
-      <strong>Release (10–90%):</strong> <code>{:.2} ms</code>
+      <strong>Est. Ratio:</strong> <code>{:.2}:1</code> &nbsp;|&nbsp;
+      <strong>Threshold:</strong> <code>{}</code> &nbsp;|&nbsp;
+      <strong>Knee Width:</strong> <code>{}</code> &nbsp;|&nbsp;
+      <strong>Max GR:</strong> <code>{:.2} dB</code> &nbsp;|&nbsp;
+      <strong>Attack (&tau;63 / 10–90%):</strong> <code>{:.3} / {:.3} ms</code> &nbsp;|&nbsp;
+      <strong>Overshoot:</strong> <code>{:.2} dB</code> &nbsp;|&nbsp;
+      <strong>Release (t63 / t90):</strong> <code>{:.1} / {:.1} ms</code> &nbsp;|&nbsp;
+      <strong>PDA (Long/Short):</strong> <code>{}</code>
     </div>
+    {ratio_line}
     {svg_dyn_io}
     {svg_dyn_gain}
+    {cmp_table}
   </div>"#,
         primary.dynamics.estimated_ratio,
         thresh_str,
+        knee_str,
         primary.dynamics.max_gain_reduction_db,
-        primary.dynamics.attack_time_ms,
-        primary.dynamics.release_time_ms
+        primary.dynamics.attack_tau63_ms,
+        primary.dynamics.attack_t10_90_ms,
+        primary.dynamics.attack_overshoot_db,
+        primary.dynamics.release_t63_ms,
+        primary.dynamics.release_t90_ms,
+        pda_str,
+        ratio_line = if ratio_gr_str.is_empty() {
+            String::new()
+        } else {
+            format!(
+                r#"<div style="margin-bottom:8px;color:#475569;font-size:11px;"><strong>Local Slope @ GR:</strong> <code>{}</code></div>"#,
+                xml_escape(&ratio_gr_str)
+            )
+        },
+        cmp_table = if let Some(cmp) = ref_comparison {
+            format!(
+                r#"<table style="margin-top:8px;">
+      <thead><tr><th>A/B Reference Closeness ({a} vs {b})</th><th>Delay</th><th>Gain Offset</th><th>Log-Env RMSE</th><th>LSD</th><th>Static Shape RMSE</th><th>Crest &Delta;</th><th>&Delta;H2 / &Delta;H3</th></tr></thead>
+      <tbody><tr>
+        <td class="mono">Perceptual Match</td>
+        <td class="mono">{:.2} smp ({:.3} ms)</td>
+        <td class="mono">{:+.2} dB</td>
+        <td class="mono">{:.3} dB</td>
+        <td class="mono">{:.3} dB</td>
+        <td class="mono">{:.3} dB</td>
+        <td class="mono">{:+.2} dB</td>
+        <td class="mono">{:+.2} / {:+.2} dB</td>
+      </tr></tbody>
+    </table>"#,
+                cmp.subsample_delay_samples,
+                cmp.subsample_delay_ms,
+                cmp.gain_offset_db,
+                cmp.log_envelope_rmse_db,
+                cmp.log_spectral_distance_db,
+                cmp.static_curve_shape_rmse_db,
+                cmp.crest_factor_delta_db,
+                cmp.delta_h2_db,
+                cmp.delta_h3_db,
+                a = xml_escape(&cmp.plugin_a),
+                b = xml_escape(&cmp.plugin_b),
+            )
+        } else {
+            String::new()
+        }
     );
 
     // Section 4: Harmonic Distortion (THD+N) & Two-Tone Intermodulation (IMD)

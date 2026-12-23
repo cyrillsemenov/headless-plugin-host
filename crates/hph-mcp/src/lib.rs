@@ -98,7 +98,7 @@ mod tests {
         assert!(instructions.contains("hph_analyze"));
         assert!(instructions.contains("hph_fuzz"));
 
-        // 2. tools/list returns all 10 tools
+        // 2. tools/list returns all 12 tools
         let tools_req = json!({
             "jsonrpc": "2.0",
             "id": 2,
@@ -109,8 +109,9 @@ mod tests {
         let tools = tools_resp["result"]["tools"]
             .as_array()
             .expect("Expected tools array");
-        assert_eq!(tools.len(), 10);
+        assert_eq!(tools.len(), 13);
         assert_eq!(tools[0]["name"], "hph_usage_guide");
+        assert_eq!(tools[1]["name"], "hph_list");
 
         // 3. tools/call hph_usage_guide returns DSP measurement handbook
         let guide_req = json!({
@@ -155,5 +156,80 @@ mod tests {
             .as_str()
             .unwrap();
         assert!(msg_txt.contains("/tmp/Test.clap"));
+    }
+
+    #[test]
+    fn test_mcp_cli_schema_and_mode_parity() {
+        let defs_val = tool_definitions();
+        let defs = defs_val
+            .as_array()
+            .expect("Expected tool definitions array");
+        let names: Vec<&str> = defs.iter().filter_map(|t| t["name"].as_str()).collect();
+        for expected in [
+            "hph_usage_guide",
+            "hph_inspect",
+            "hph_validate",
+            "hph_analyze",
+            "hph_fuzz",
+            "hph_bench",
+            "hph_render",
+            "hph_screenshot",
+            "hph_datasheet",
+            "hph_compare",
+            "hph_sweep",
+            "hph_suite",
+        ] {
+            assert!(names.contains(&expected), "Missing MCP tool {expected}");
+        }
+
+        let find_tool = |n: &str| -> &Value {
+            defs.iter()
+                .find(|t| t["name"].as_str() == Some(n))
+                .expect("tool present")
+        };
+
+        let analyze_modes: Vec<&str> = find_tool("hph_analyze")["inputSchema"]["properties"]
+            ["mode"]["enum"]
+            .as_array()
+            .expect("mode enum")
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        for m in [
+            "all",
+            "spectrum",
+            "bode",
+            "thdn",
+            "thd_sweep",
+            "freq_sweep",
+            "slew_sweep",
+            "imd",
+            "multitone",
+            "rt60",
+            "delay",
+            "dynamics",
+            "pda",
+            "pot_taper",
+            "hysteresis",
+            "stereo",
+        ] {
+            assert!(analyze_modes.contains(&m), "hph_analyze missing mode {m}");
+        }
+
+        let cmp_props = &find_tool("hph_compare")["inputSchema"]["properties"];
+        for k in [
+            "align_input_knee",
+            "input_trim_b_db",
+            "taper_param_a",
+            "taper_param_b",
+            "sweeps",
+        ] {
+            assert!(cmp_props.get(k).is_some(), "hph_compare missing prop {k}");
+        }
+
+        let bench_props = &find_tool("hph_bench")["inputSchema"]["properties"];
+        for k in ["params", "signal", "amp_dbfs", "freq", "input_wav"] {
+            assert!(bench_props.get(k).is_some(), "hph_bench missing prop {k}");
+        }
     }
 }

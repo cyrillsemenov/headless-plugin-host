@@ -44,12 +44,26 @@ pub fn run_fuzz_torture(plugin: &mut dyn PluginInstance, config: &FuzzConfig) ->
     let t0 = Instant::now();
     let descriptor = plugin.descriptor().clone();
     let (in_ch, out_ch) = infer_channel_counts(plugin);
-    let params: Vec<ParamInfo> = plugin
-        .params()
-        .into_iter()
-        .filter(|p| !p.flags.is_readonly)
+    let all_params = plugin.params();
+    let automatable_params: Vec<ParamInfo> = all_params
+        .iter()
+        .filter(|p| {
+            !p.flags.is_readonly
+                && !p.flags.is_hidden
+                && !p.is_midi_cc_proxy()
+                && p.flags.is_automatable
+        })
+        .cloned()
         .collect();
-    let has_note_in = plugin.note_ports().iter().any(|p| p.is_input);
+    let params: Vec<ParamInfo> = if !automatable_params.is_empty() {
+        automatable_params
+    } else {
+        all_params
+            .into_iter()
+            .filter(|p| !p.flags.is_readonly && !p.flags.is_hidden && !p.is_midi_cc_proxy())
+            .collect()
+    };
+    let note_in_port = plugin.note_input_port();
 
     let mut rng = SplitMix64::new(config.seed);
     let max_blk = config.max_block_size.clamp(16, 4096);
@@ -231,28 +245,30 @@ pub fn run_fuzz_torture(plugin: &mut dyn PluginInstance, config: &FuzzConfig) ->
             }
         }
 
-        if has_note_in && rng.next_usize(2) == 0 {
-            let key = (rng.next_usize(108) + 12) as i16;
-            let vel = rng.next_f64_unit();
-            let on_off = rng.next_usize(blk) as u32;
+        if let Some(port_index) = note_in_port {
             if rng.next_usize(2) == 0 {
-                events.push(ProcessEvent::NoteOn {
-                    sample_offset: on_off,
-                    port_index: 0,
-                    channel: 0,
-                    key,
-                    note_id: -1,
-                    velocity: vel,
-                });
-            } else {
-                events.push(ProcessEvent::NoteOff {
-                    sample_offset: on_off,
-                    port_index: 0,
-                    channel: 0,
-                    key,
-                    note_id: -1,
-                    velocity: vel,
-                });
+                let key = (rng.next_usize(108) + 12) as i16;
+                let vel = rng.next_f64_unit();
+                let on_off = rng.next_usize(blk) as u32;
+                if rng.next_usize(2) == 0 {
+                    events.push(ProcessEvent::NoteOn {
+                        sample_offset: on_off,
+                        port_index,
+                        channel: 0,
+                        key,
+                        note_id: -1,
+                        velocity: vel,
+                    });
+                } else {
+                    events.push(ProcessEvent::NoteOff {
+                        sample_offset: on_off,
+                        port_index,
+                        channel: 0,
+                        key,
+                        note_id: -1,
+                        velocity: vel,
+                    });
+                }
             }
         }
 
@@ -263,7 +279,9 @@ pub fn run_fuzz_torture(plugin: &mut dyn PluginInstance, config: &FuzzConfig) ->
         let in_slices: Vec<&[f32]> = in_bufs.iter().map(|c| c.as_slice()).collect();
         let mut out_slices: Vec<&mut [f32]> =
             out_bufs.iter_mut().map(|c| c.as_mut_slice()).collect();
-        let mut out_events = Vec::new();
+        // Pre-reserve outside the real-time guard so MIDI output decoding does
+        // not allocate while the plugin is processing.
+        let mut out_events = Vec::with_capacity(events.len().max(8));
         let mut proc_bufs = AudioProcessBuffers {
             inputs: &in_slices,
             outputs: &mut out_slices,
@@ -374,5 +392,196 @@ pub fn run_fuzz_torture(plugin: &mut dyn PluginInstance, config: &FuzzConfig) ->
         duration_ms: t0.elapsed().as_secs_f64() * 1e3,
         passed: failures.is_empty(),
         failures,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::checks::check_parameters_contract;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    struct MidiCcFloodPlugin {
+        desc: PluginDescriptorInfo,
+        params: Vec<ParamInfo>,
+        real_hits: Arc<AtomicUsize>,
+        dead_hits: Arc<AtomicUsize>,
+    }
+
+    impl MidiCcFloodPlugin {
+        fn new(real_hits: Arc<AtomicUsize>, dead_hits: Arc<AtomicUsize>) -> Self {
+            let base_flags = ParamFlags {
+                is_stepped: false,
+                is_periodic: false,
+                is_hidden: false,
+                is_readonly: false,
+                is_bypass: false,
+                is_automatable: true,
+                is_automatable_per_note_id: false,
+                is_automatable_per_key: false,
+                is_automatable_per_channel: false,
+                is_automatable_per_port: false,
+                is_modulatable: false,
+                is_modulatable_per_note_id: false,
+                is_modulatable_per_key: false,
+                is_modulatable_per_channel: false,
+                is_modulatable_per_port: false,
+                requires_process: false,
+                raw_bits: 0,
+            };
+            let mut cc_flags = base_flags.clone();
+            cc_flags.is_automatable = false;
+
+            let mut params = Vec::with_capacity(2084);
+            for i in 0..4u32 {
+                params.push(ParamInfo {
+                    id: 100 + i,
+                    index: i,
+                    name: format!("Real Knob {i}"),
+                    module: "Main".into(),
+                    min_value: 0.0,
+                    max_value: 1.0,
+                    default_value: 0.5,
+                    flags: base_flags.clone(),
+                });
+            }
+            for i in 0..2080u32 {
+                params.push(ParamInfo {
+                    id: 0x6D63_0000 + i,
+                    index: 4 + i,
+                    name: format!("MIDI CC {}|{}", i / 130, i % 130),
+                    module: "MIDI".into(),
+                    min_value: 0.0,
+                    max_value: 1.0,
+                    default_value: 0.0,
+                    flags: cc_flags.clone(),
+                });
+            }
+
+            Self {
+                desc: PluginDescriptorInfo {
+                    format: PluginFormat::Vst3,
+                    id: "com.hph.test.midicc".into(),
+                    name: "MIDI CC Flood Test".into(),
+                    vendor: "HPH".into(),
+                    version: "1.0".into(),
+                    url: String::new(),
+                    manual_url: String::new(),
+                    support_url: String::new(),
+                    description: String::new(),
+                    features: vec!["audio-effect".into()],
+                },
+                params,
+                real_hits,
+                dead_hits,
+            }
+        }
+    }
+
+    impl PluginGui for MidiCcFloodPlugin {}
+    impl PluginContractChecks for MidiCcFloodPlugin {}
+
+    impl PluginInstance for MidiCcFloodPlugin {
+        fn descriptor(&self) -> &PluginDescriptorInfo {
+            &self.desc
+        }
+        fn audio_ports(&self) -> Vec<AudioPortInfo> {
+            vec![
+                AudioPortInfo {
+                    id: 0,
+                    index: 0,
+                    name: "In".into(),
+                    is_input: true,
+                    channel_count: 2,
+                    is_main: true,
+                    port_type: "stereo".into(),
+                    in_place_pair_id: None,
+                    prefers_64bit: false,
+                },
+                AudioPortInfo {
+                    id: 1,
+                    index: 0,
+                    name: "Out".into(),
+                    is_input: false,
+                    channel_count: 2,
+                    is_main: true,
+                    port_type: "stereo".into(),
+                    in_place_pair_id: None,
+                    prefers_64bit: false,
+                },
+            ]
+        }
+        fn params(&self) -> Vec<ParamInfo> {
+            self.params.clone()
+        }
+        fn get_param_value(&self, param_id: u32) -> Option<f64> {
+            self.params
+                .iter()
+                .find(|p| p.id == param_id)
+                .map(|p| p.default_value)
+        }
+        fn param_value_to_text(&self, _param_id: u32, value: f64) -> Option<String> {
+            Some(format!("{value:.2}"))
+        }
+        fn activate(&mut self, _sr: f64, _min: u32, _max: u32) -> HostResult<()> {
+            Ok(())
+        }
+        fn deactivate(&mut self) {}
+        fn process(
+            &mut self,
+            buffers: &mut AudioProcessBuffers<'_>,
+            in_events: &[ProcessEvent],
+            _out_events: &mut Vec<ProcessEvent>,
+        ) -> HostResult<ProcessStatus> {
+            for ev in in_events {
+                if let ProcessEvent::ParamValue { param_id, .. } = *ev {
+                    if (100..104).contains(&param_id) {
+                        self.real_hits.fetch_add(1, Ordering::Relaxed);
+                    } else {
+                        self.dead_hits.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+            }
+            for ch in 0..buffers.outputs.len() {
+                if let Some(inp) = buffers.inputs.get(ch) {
+                    buffers.outputs[ch][..buffers.num_frames]
+                        .copy_from_slice(&inp[..buffers.num_frames]);
+                }
+            }
+            Ok(ProcessStatus::Continue)
+        }
+    }
+
+    #[test]
+    fn test_dead_midi_cc_filtering_in_fuzz_and_validate() {
+        let _rt_lock = crate::RT_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let real_hits = Arc::new(AtomicUsize::new(0));
+        let dead_hits = Arc::new(AtomicUsize::new(0));
+        let mut plug = MidiCcFloodPlugin::new(Arc::clone(&real_hits), Arc::clone(&dead_hits));
+
+        let val_res = check_parameters_contract(&plug);
+        assert!(val_res.passed);
+        assert!(
+            val_res.details.contains("4 active parameters")
+                && val_res.details.contains("skipped 2080"),
+            "Unexpected details: {}",
+            val_res.details
+        );
+
+        let fuzz_rep = run_fuzz_torture(
+            &mut plug,
+            &FuzzConfig {
+                seed: 42,
+                iterations: 30,
+                max_block_size: 256,
+                corrupt_state: false,
+            },
+        );
+        assert!(fuzz_rep.passed, "Fuzz failures: {:?}", fuzz_rep.failures);
+        assert!(real_hits.load(Ordering::Relaxed) > 0);
+        assert_eq!(dead_hits.load(Ordering::Relaxed), 0);
     }
 }
