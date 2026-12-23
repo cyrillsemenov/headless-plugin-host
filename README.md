@@ -207,7 +207,7 @@ Add `hph` to your MCP config (e.g. `.mcp.json`, `claude_desktop_config.json`, or
 
 ```yaml
 - name: Validate, Fuzz, Analyze & Screenshot Plugin
-  uses: cyrillsemenov/headless-plugin-host@v0.1.0
+  uses: cyrillsemenov/headless-plugin-host@v0.2.0
   with:
     plugin: build/MyPlugin_artefacts/Release/CLAP/MyPlugin.clap
     validate: "true"

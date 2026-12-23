@@ -230,7 +230,7 @@ checksum = "62adaabb884c94955b19907d60019f4e145d091c75345379e70d1ee696f7854f"
 
 [[package]]
 name = "hph-au"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "core-foundation",
  "hph-au-sys",
@@ -243,14 +243,14 @@ dependencies = [
 
 [[package]]
 name = "hph-au-sys"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "core-foundation",
 ]
 
 [[package]]
 name = "hph-clap"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "hph-clap-sys",
  "hph-core",
@@ -262,14 +262,14 @@ dependencies = [
 
 [[package]]
 name = "hph-clap-sys"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "libc",
 ]
 
 [[package]]
 name = "hph-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -293,7 +293,7 @@ dependencies = [
 
 [[package]]
 name = "hph-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "thiserror",
@@ -301,7 +301,7 @@ dependencies = [
 
 [[package]]
 name = "hph-datasheet"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "hph-core",
  "hph-dsp",
@@ -312,7 +312,7 @@ dependencies = [
 
 [[package]]
 name = "hph-dsp"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "hound",
@@ -323,7 +323,7 @@ dependencies = [
 
 [[package]]
 name = "hph-gui"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "hph-core",
  "libc",
@@ -337,7 +337,7 @@ dependencies = [
 
 [[package]]
 name = "hph-lv2"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "hph-core",
  "hph-lv2-sys",
@@ -347,7 +347,7 @@ dependencies = [
 
 [[package]]
 name = "hph-lv2-sys"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "cc",
  "libc",
@@ -355,14 +355,14 @@ dependencies = [
 
 [[package]]
 name = "hph-lv2-test-plugin"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "hph-lv2-sys",
 ]
 
 [[package]]
 name = "hph-manifest"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "hph-core",
@@ -373,7 +373,7 @@ dependencies = [
 
 [[package]]
 name = "hph-mcp"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "serde_json",
@@ -381,7 +381,7 @@ dependencies = [
 
 [[package]]
 name = "hph-mock-plugin"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "hph-clap-sys",
  "libc",
@@ -392,7 +392,7 @@ dependencies = [
 
 [[package]]
 name = "hph-rt-check"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "libc",
  "serde",
@@ -400,7 +400,7 @@ dependencies = [
 
 [[package]]
 name = "hph-validate"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "hph-core",
@@ -413,7 +413,7 @@ dependencies = [
 
 [[package]]
 name = "hph-vst3"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "core-foundation",
  "hph-core",
@@ -426,7 +426,7 @@ dependencies = [
 
 [[package]]
 name = "hph-vst3-sys"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "indexmap"
